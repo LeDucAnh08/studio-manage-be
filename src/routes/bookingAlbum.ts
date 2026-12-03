@@ -148,7 +148,13 @@ albumRoutes.post(
       });
       return;
     }
-    const album = await executeBookingAlbumCommand(req.params.id, req.user!, operation, req.body, key);
+    const album = await executeBookingAlbumCommand(
+      req.params.id,
+      req.user!,
+      operation,
+      req.body,
+      key,
+    );
     if (['configure', 'sync', 'delivery-sync'].includes(operation)) {
       await resolvePendingAlbumOperations('yearbook', req.params.id);
     }

@@ -3,6 +3,7 @@ dist/
 .env
 .env.development
 .env.production
+.env.mysql
 *.local
 .omc
 uploads/

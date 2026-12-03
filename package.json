@@ -14,6 +14,7 @@
     "check": "tsc --noEmit && prettier --check \"src/**/*.{ts,json}\"",
     "test": "node --require ./tests/environment.cjs --test tests/client-bookings.cjs tests/account-requests.cjs tests/costume-catalog.cjs tests/rental-access.cjs tests/phase1-mongo-integration.cjs tests/booking-costumes.cjs tests/customer-order-views.cjs tests/photographer-assignment.cjs tests/booking-expiry.cjs tests/package-content.cjs tests/package-booking.cjs tests/sepay-deposits.cjs tests/email-notifications.cjs tests/booking-delivery.cjs tests/booking-album.cjs tests/rental-auto-checkout.cjs tests/concept-booking.cjs tests/photographer-portfolio.cjs tests/shoot-orders.cjs tests/customer-validation.cjs tests/customer-session.cjs tests/admin-dashboard.cjs tests/class-students.cjs tests/order-thumbnails.cjs tests/retired-roles.cjs tests/telegram-removal.cjs tests/queue-config.cjs tests/roles.cjs tests/remove-seasons.cjs tests/classes.cjs tests/package-detail-store.cjs tests/shared-album-store.cjs tests/concept-detail-store.cjs",
     "test:contract": "node --require ./tests/environment.cjs --test tests/client-bookings.cjs tests/account-requests.cjs tests/costume-catalog.cjs tests/rental-access.cjs tests/package-content.cjs tests/customer-session.cjs tests/admin-dashboard.cjs",
+    "test:mysql": "node --require ./tests/environment.cjs --test --test-concurrency=1 tests/mysql-foundation.cjs tests/mysql-yearbook.cjs tests/mysql-service-orders.cjs tests/mysql-staff-api.cjs tests/mysql-albums.cjs tests/mysql-album-import.cjs tests/mysql-album-transport.cjs tests/mysql-files.cjs",
     "test:integration": "node --require ./tests/environment.cjs --test tests/phase1-mongo-integration.cjs tests/booking-costumes.cjs tests/customer-order-views.cjs tests/photographer-assignment.cjs tests/booking-expiry.cjs tests/sepay-deposits.cjs tests/email-notifications.cjs tests/booking-delivery.cjs tests/booking-album.cjs tests/rental-auto-checkout.cjs",
     "test:booking-costumes": "node --require ./tests/environment.cjs --test tests/booking-costumes.cjs",
     "test:package-content": "node --require ./tests/environment.cjs --test tests/package-content.cjs",
@@ -66,6 +67,7 @@
     "mongodb-connection-string-url": "^3.0.2",
     "mongoose": "^8.4.1",
     "multer": "^2.5.0",
+    "mysql2": "^3.26.0",
     "pdfkit": "^0.18.0",
     "sharp": "^0.35.5"
   },
@@ -77,6 +79,7 @@
     "@types/multer": "^2.3.0",
     "@types/node": "^20.14.0",
     "@types/pdfkit": "^0.17.5",
+    "mongodb": "6.20.0",
     "nodemon": "^3.1.4",
     "prettier": "^3.8.2",
     "ts-node": "^10.9.2",

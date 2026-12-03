@@ -25,9 +25,9 @@ export async function shouldQueueAlbumSync() {
     .findOne({ _id: 'runtime' as any });
   return Boolean(
     runtime?.mode === 'bullmq' &&
-      runtime?.prefix === config.prefix &&
-      runtime?.workerSeenAt &&
-      Date.now() - new Date(runtime.workerSeenAt).getTime() < 30_000,
+    runtime?.prefix === config.prefix &&
+    runtime?.workerSeenAt &&
+    Date.now() - new Date(runtime.workerSeenAt).getTime() < 30_000,
   );
 }
 export async function resolvePendingAlbumOperations(service: AlbumService, id: string) {

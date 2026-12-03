@@ -105,10 +105,7 @@ export const getAll = async (req: Request, res: Response): Promise<void> => {
             $sum: {
               $cond: [
                 {
-                  $and: [
-                    { $eq: ['$type', 'expense'] },
-                    { $ne: ['$accountantRefunded', true] },
-                  ],
+                  $and: [{ $eq: ['$type', 'expense'] }, { $ne: ['$accountantRefunded', true] }],
                 },
                 '$amount',
                 0,
@@ -119,10 +116,7 @@ export const getAll = async (req: Request, res: Response): Promise<void> => {
             $sum: {
               $cond: [
                 {
-                  $and: [
-                    { $eq: ['$type', 'expense'] },
-                    { $ne: ['$accountantRefunded', true] },
-                  ],
+                  $and: [{ $eq: ['$type', 'expense'] }, { $ne: ['$accountantRefunded', true] }],
                 },
                 1,
                 0,

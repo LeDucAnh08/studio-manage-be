@@ -37,8 +37,7 @@ router.get(
       id = String(req.query.orderId || '');
     await albumOperationAccess(service, id, req.user!);
     const row = await Operation.findOne({ service, order: id }).sort({ createdAt: -1, _id: -1 });
-    const visible =
-      row && row.status === 'pending' && !(await shouldQueueAlbumSync()) ? null : row;
+    const visible = row && row.status === 'pending' && !(await shouldQueueAlbumSync()) ? null : row;
     sendResponse(res, 200, true, 'OK', visible ? operationDto(visible) : null);
   }),
 );

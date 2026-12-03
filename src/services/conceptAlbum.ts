@@ -51,9 +51,7 @@ export async function guestAccess(publicId: string, token: unknown) {
 }
 export async function albumDto(album: any, staff: boolean, guest = false) {
   const [photos, uploads] = await Promise.all([
-    Photo.find({ album: album._id })
-      .sort({ deliveryVersion: 1, order: 1 })
-      .lean(),
+    Photo.find({ album: album._id }).sort({ deliveryVersion: 1, order: 1 }).lean(),
     DeliveryPhoto.find({
       order: album.order,
       deletedAt: { $exists: false },

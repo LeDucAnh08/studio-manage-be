@@ -58,7 +58,11 @@ const parseNonNegativeInteger = (value: unknown): number | null => {
 
 const isObjectId = (value: string): boolean => /^[a-f\d]{24}$/i.test(value);
 
-export const readCostumeInput = (body: unknown, partial = false): InputResult<CostumeInput> => {
+export const readCostumeInput = (
+  body: unknown,
+  partial = false,
+  validId = isObjectId,
+): InputResult<CostumeInput> => {
   if (!isRecord(body)) return { ok: false, error: 'Dữ liệu trang phục không hợp lệ' };
 
   const allowed = new Set([
@@ -103,7 +107,7 @@ export const readCostumeInput = (body: unknown, partial = false): InputResult<Co
 
   if (body.type !== undefined) {
     if (body.type === null || body.type === '') value.type = null;
-    else if (typeof body.type !== 'string' || !isObjectId(body.type)) {
+    else if (typeof body.type !== 'string' || !validId(body.type)) {
       return { ok: false, error: 'Loại sản phẩm không hợp lệ' };
     } else value.type = body.type;
   }
