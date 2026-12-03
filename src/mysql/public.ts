@@ -357,7 +357,7 @@ export function publicRoutes() {
 }
 export function availabilityRoutes() {
   const router = Router();
-  router.use(sqlProtect, roles(0, 1));
+  router.use(sqlProtect, roles(0, 1, 7));
   router.get(
     '/availability',
     handle(async (req, res) => {

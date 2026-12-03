@@ -33,7 +33,12 @@ export function cancellationConcept(order: any, now = Date.now()) {
   return { retained: Math.min(kept, received), refundDue: Math.max(0, received - kept) };
 }
 export const conceptEvent = (order: any, action: string, message: string, by?: SqlActor) =>
-  order.events.push({ action, message, at: new Date(), actorSqlId: by?.sqlId });
+  order.events.push({
+    action,
+    message: by?.roles.includes(7) ? `Sale ${by.name || by.username}: ${message}` : message,
+    at: new Date(),
+    actorSqlId: by?.sqlId,
+  });
 export function conceptStage(status: string): string | null {
   return (
     (
@@ -328,6 +333,7 @@ export async function loadConceptOrder(
   if (
     by &&
     !adminConcept(by) &&
+    !by.roles.includes(7) &&
     !ownerConcept(result, by) &&
     !(by.roles.includes(3) && assignedConcept(result, by))
   )
@@ -382,7 +388,7 @@ export async function loadConceptOrder(
   return result;
 }
 export async function conceptOrderDto(unit: SqlUnit, order: any, by: SqlActor) {
-  const monetary = ownerConcept(order, by) || adminConcept(by),
+  const monetary = ownerConcept(order, by) || adminConcept(by) || by.roles.includes(7),
     status =
       order.status === 'awaiting_deposit' && +new Date(order.reservation.expiresAt) <= Date.now()
         ? 'expired'
@@ -433,7 +439,7 @@ export async function conceptOrderDto(unit: SqlUnit, order: any, by: SqlActor) {
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     orderStage: conceptStage(status),
-    canManage: adminConcept(by),
+    canManage: adminConcept(by) || by.roles.includes(7),
     canEdit: adminConcept(by) || assignedConcept(order, by),
     canAccount: adminConcept(by),
     isOwner: ownerConcept(order, by),

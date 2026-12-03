@@ -6,7 +6,7 @@ export type SqlActor = {
   sqlId: string;
   username: string;
   name?: string;
-  roles: (0 | 1 | 3 | 6)[];
+  roles: (0 | 1 | 3 | 6 | 7)[];
   isActive: boolean;
   email?: string;
   emailVerifiedAt?: Date;

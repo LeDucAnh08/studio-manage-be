@@ -1,3 +1,4 @@
+import { isOperator, saleRentalActions } from './salePolicy';
 import { Router } from 'express';
 import { randomBytes } from 'node:crypto';
 import { readSql, transaction, SqlProblem, integer, type SqlUnit } from './database';
@@ -34,7 +35,7 @@ import {
 function assert(ok: unknown, message: string, status = 409): asserts ok {
   if (!ok) throw new SqlProblem(status, message);
 }
-const manager = (by: SqlActor) => by.roles.some((role) => role === 0 || role === 1);
+const manager = isOperator;
 const complete = (order: any) => {
   if (
     order.status === 'returned' &&
@@ -73,7 +74,12 @@ export async function expireRentalOrdersSql(now = new Date()) {
     return rows.length;
   }, true);
 }
-export async function createRentalSql(by: SqlActor, body: any, value: unknown) {
+export async function createRentalSql(
+  by: SqlActor,
+  body: any,
+  value: unknown,
+  existingUnit?: SqlUnit,
+) {
   const key = commandKey(value),
     period = rentalPeriod(body.receiveDate, body.returnDate, false);
   const input = {
@@ -95,119 +101,129 @@ export async function createRentalSql(by: SqlActor, body: any, value: unknown) {
       quantity: line?.quantity,
     })),
   });
-  return transaction(async (unit) => {
-    await lockActor(unit, by, [6]);
-    const prior = await unit.one(
-      "SELECT id,creation_fingerprint FROM orders WHERE client_id=? AND service_type='rental' AND creation_key=? FOR UPDATE",
-      [by.sqlId, key],
-    );
-    if (prior) {
-      assert(prior.creation_fingerprint === fingerprint, 'Khóa gửi đã dùng cho nội dung khác.');
-      return {
-        replay: true,
-        data: await rentalDto(unit, await loadRental(unit, String(prior.id), by), by),
+  return transaction(
+    async (unit) => {
+      await lockActor(unit, by, [6]);
+      const prior = await unit.one(
+        "SELECT id,creation_fingerprint FROM orders WHERE client_id=? AND service_type='rental' AND creation_key=? FOR UPDATE",
+        [by.sqlId, key],
+      );
+      if (prior) {
+        assert(prior.creation_fingerprint === fingerprint, 'Khóa gửi đã dùng cho nội dung khác.');
+        return {
+          replay: true,
+          data: await rentalDto(unit, await loadRental(unit, String(prior.id), by), by),
+        };
+      }
+      const policy = rentalPolicy();
+      assert(
+        body.termsAccepted === true && body.policyVersion === policy.version,
+        'Vui lòng đọc và đồng ý điều khoản thuê hiện hành.',
+        400,
+      );
+      const waiting = await unit.one<{ count: string }>(
+        "SELECT COUNT(*) AS count FROM orders o JOIN rental_orders r ON r.order_id=o.id WHERE o.client_id=? AND r.auto_checkout=1 AND r.status='awaiting_deposit' AND r.reservation_status='held' AND r.reservation_expires_at>UTC_TIMESTAMP(3)",
+        [by.sqlId],
+      );
+      assert(
+        integer(waiting!.count) < policy.maxPending,
+        `Bạn đang có ${policy.maxPending} đơn chờ cọc. Hoàn tất hoặc chờ hết hạn trước khi đặt thêm.`,
+      );
+      validateRentalDates(period);
+      const lines = await rentalLines(unit, body.lines),
+        fee = integer(
+          lines.reduce((sum, line) => sum + line.unitPrice * line.quantity * period.rentalDays, 0),
+          'Phí thuê',
+          1,
+          100_000_000_000,
+        ),
+        deposit = Math.ceil((fee * 30) / 100),
+        now = new Date(),
+        expiresAt = new Date(+now + policy.holdMinutes * 60000);
+      const quote = {
+        version: 1,
+        pricingMode: 'daily',
+        turnaroundDays: policy.turnaroundDays,
+        lines,
+        ...period,
+        fee,
+        deposit,
+        depositKind: 'advance',
+        depositPercent: 30,
+        terms: policy.terms,
+        proposedAt: now,
+        acceptedAt: now,
       };
-    }
-    const policy = rentalPolicy();
-    assert(
-      body.termsAccepted === true && body.policyVersion === policy.version,
-      'Vui lòng đọc và đồng ý điều khoản thuê hiện hành.',
-      400,
-    );
-    const waiting = await unit.one<{ count: string }>(
-      "SELECT COUNT(*) AS count FROM orders o JOIN rental_orders r ON r.order_id=o.id WHERE o.client_id=? AND r.auto_checkout=1 AND r.status='awaiting_deposit' AND r.reservation_status='held' AND r.reservation_expires_at>UTC_TIMESTAMP(3)",
-      [by.sqlId],
-    );
-    assert(
-      integer(waiting!.count) < policy.maxPending,
-      `Bạn đang có ${policy.maxPending} đơn chờ cọc. Hoàn tất hoặc chờ hết hạn trước khi đặt thêm.`,
-    );
-    validateRentalDates(period);
-    const lines = await rentalLines(unit, body.lines),
-      fee = integer(
-        lines.reduce((sum, line) => sum + line.unitPrice * line.quantity * period.rentalDays, 0),
-        'Phí thuê',
-        1,
-        100_000_000_000,
-      ),
-      deposit = Math.ceil((fee * 30) / 100),
-      now = new Date(),
-      expiresAt = new Date(+now + policy.holdMinutes * 60000);
-    const quote = {
-      version: 1,
-      pricingMode: 'daily',
-      turnaroundDays: policy.turnaroundDays,
-      lines,
-      ...period,
-      fee,
-      deposit,
-      depositKind: 'advance',
-      depositPercent: 30,
-      terms: policy.terms,
-      proposedAt: now,
-      acceptedAt: now,
-    };
-    await ensureRentalStock(unit, quote);
-    const id = await unit.insert('orders', {
-      service_type: 'rental',
-      client_id: by.sqlId,
-      creation_key: key,
-      creation_fingerprint: fingerprint,
-      contact_name: input.contactName,
-      phone: input.phone,
-      note: input.note,
-      version: 0,
-      created_at: now,
-      updated_at: now,
-    });
-    await unit.execute(
-      "INSERT INTO rental_orders (order_id,service_type,pricing_mode,auto_checkout,policy_version,requested_receive_date,requested_return_date,reservation_status,reservation_expires_at,status) VALUES (?,'rental','daily',1,?,?,?,'held',?,'awaiting_deposit')",
-      [id, policy.version, dayString(period.receiveDate), dayString(period.returnDate), expiresAt],
-    );
-    for (const [position, line] of lines.entries())
-      await unit.insert('rental_requested_items', {
-        order_id: id,
-        costume_id: line.costumeSqlId,
-        name_snapshot: line.name,
-        size: line.size,
-        quantity: line.quantity,
-        unit_price: line.unitPrice,
-        position,
+      await ensureRentalStock(unit, quote);
+      const id = await unit.insert('orders', {
+        service_type: 'rental',
+        client_id: by.sqlId,
+        creation_key: key,
+        creation_fingerprint: fingerprint,
+        contact_name: input.contactName,
+        phone: input.phone,
+        note: input.note,
+        version: 0,
+        created_at: now,
+        updated_at: now,
       });
-    const order: any = {
-      _sqlId: id,
-      version: 0,
-      contactName: input.contactName,
-      phone: input.phone,
-      note: input.note,
-      status: 'awaiting_deposit',
-      pricingMode: 'daily',
-      autoCheckout: true,
-      policyVersion: policy.version,
-      reservation: { status: 'held', expiresAt },
-      quote,
-      quoteHistory: [],
-      settlementHistory: [],
-      changeHistory: [],
-      returns: [],
-      events: [],
-    };
-    rentalEvent(
-      order,
-      'requested',
-      'Khách đồng ý giá và điều khoản thuê. Hệ thống đã giữ hàng; vui lòng đặt cọc trong hạn.',
-      by,
-    );
-    await saveRental(unit, order);
-    await createPaymentRequest(unit, {
-      orderId: id,
-      kind: 'deposit',
-      amount: deposit,
-      expiresAt,
-      reference: 'RENT' + randomBytes(8).toString('hex').toUpperCase(),
-    });
-    return { replay: false, data: await rentalDto(unit, await loadRental(unit, id, by), by) };
-  }, true);
+      await unit.execute(
+        "INSERT INTO rental_orders (order_id,service_type,pricing_mode,auto_checkout,policy_version,requested_receive_date,requested_return_date,reservation_status,reservation_expires_at,status) VALUES (?,'rental','daily',1,?,?,?,'held',?,'awaiting_deposit')",
+        [
+          id,
+          policy.version,
+          dayString(period.receiveDate),
+          dayString(period.returnDate),
+          expiresAt,
+        ],
+      );
+      for (const [position, line] of lines.entries())
+        await unit.insert('rental_requested_items', {
+          order_id: id,
+          costume_id: line.costumeSqlId,
+          name_snapshot: line.name,
+          size: line.size,
+          quantity: line.quantity,
+          unit_price: line.unitPrice,
+          position,
+        });
+      const order: any = {
+        _sqlId: id,
+        version: 0,
+        contactName: input.contactName,
+        phone: input.phone,
+        note: input.note,
+        status: 'awaiting_deposit',
+        pricingMode: 'daily',
+        autoCheckout: true,
+        policyVersion: policy.version,
+        reservation: { status: 'held', expiresAt },
+        quote,
+        quoteHistory: [],
+        settlementHistory: [],
+        changeHistory: [],
+        returns: [],
+        events: [],
+      };
+      rentalEvent(
+        order,
+        'requested',
+        'Khách đồng ý giá và điều khoản thuê. Hệ thống đã giữ hàng; vui lòng đặt cọc trong hạn.',
+        by,
+      );
+      await saveRental(unit, order);
+      await createPaymentRequest(unit, {
+        orderId: id,
+        kind: 'deposit',
+        amount: deposit,
+        expiresAt,
+        reference: 'RENT' + randomBytes(8).toString('hex').toUpperCase(),
+      });
+      return { replay: false, data: await rentalDto(unit, await loadRental(unit, id, by), by) };
+    },
+    true,
+    existingUnit,
+  );
 }
 async function returnStock(unit: SqlUnit, order: any, values: unknown) {
   assert(
@@ -274,6 +290,7 @@ export async function rentalCommandSql(value: string, by: SqlActor, body: any, k
     'change.decline': [0, 1, 6],
     'feedback.submit': [6],
   };
+  for (const operation of saleRentalActions) allowed[operation].push(7);
   assert(
     typeof action === 'string' &&
       Object.prototype.hasOwnProperty.call(allowed, action) &&
@@ -769,7 +786,7 @@ export async function rentalCommandSql(value: string, by: SqlActor, body: any, k
 }
 export function rentalRoutes() {
   const router = Router();
-  router.use(requireClientPortal, sqlProtect, roles(0, 1, 6));
+  router.use(requireClientPortal, sqlProtect, roles(0, 1, 6, 7));
   router.get(
     '/',
     handle(async (req, res) => {

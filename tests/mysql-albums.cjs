@@ -10,7 +10,7 @@ const sharp=require('sharp');
 require('ts-node/register/transpile-only');
 const db=require('../src/mysql/database');
 const {applyFreshSchema}=require('../src/mysql/migrations');
-const {albumRoutes,sharedAlbumRoutes,executeAlbumCommand}=require('../src/mysql/albums');
+const {albumRoutes,sharedAlbumRoutes,executeAlbumCommand,publishDriveDelivery}=require('../src/mysql/albums');
 const {deliveryRoutes}=require('../src/mysql/deliveries');
 const {sqlError}=require('../src/mysql/http');
 const jobs=require('../src/mysql/jobs');
@@ -85,6 +85,28 @@ test('concept feedback version/source isolation and free revision resolution pre
   a=await command('concept','deliver',{expectedVersion:a.version,deliveryPhotoIds:[photo.id]});assert.equal(a.deliveryVersion,2);
   const rows=await db.readSql(u=>u.rows('SELECT d.version,i.uploaded_file_id FROM deliveries d JOIN delivery_items i ON i.delivery_id=d.id WHERE d.order_id=? ORDER BY d.version',[orders.concept]));assert.deepEqual(rows.map(r=>r.version),[1,2]);assert.equal(rows[0].uploaded_file_id,rows[1].uploaded_file_id);
 });
+test('yearbook delivery rejects per-photo feedback for customer and crew without changing saved notes', async () => {
+  await db.transaction(async u => {
+    const a = await u.one('SELECT * FROM albums WHERE order_id=?', [orders.yearbook]);
+    await u.update('albums', 'id', a.id, {status:'closed'});
+    await publishDriveDelivery(u, orders.yearbook, a.version, 1, users.admin.sqlId, false, source);
+    await u.update('yearbook_orders', 'order_id', orders.yearbook, {lifecycle:'delivered',delivery_version:1});
+  });
+  const before = (await call('/yearbook/'+orders.yearbook+'/album',users.owner)).body.data;
+  assert.equal(before.canCommentDelivery,false);
+  const photo = before.photos.find(p=>p.deliveryVersion===1); assert.ok(photo);
+  for (const actor of [users.owner, users.photo, users.admin]) {
+    const response = await call('/yearbook/'+orders.yearbook+'/album/photo',actor,{expectedVersion:before.version,photoId:photo.id,note:'Per-photo note'}, {'Idempotency-Key':'blocked-photo-feedback-'+actor.sqlId});
+    assert.equal(response.status,actor===users.owner ? 409 : 403);
+    if(actor===users.owner) assert.match(response.body.message,/phản hồi chung/);
+  }
+  const after = (await call('/yearbook/'+orders.yearbook+'/album',users.owner)).body.data;
+  assert.equal(after.version,before.version);
+  assert.equal(after.photos.find(p=>p.id===photo.id).note,'');
+  assert.equal(after.photos.find(p=>p.deliveryVersion===0&&p.selected).note,'Giữ ghi chú');
+  await db.transaction(u=>u.update('yearbook_orders','order_id',orders.yearbook,{lifecycle:'editing',delivery_version:0}));
+});
+
 const {test:jobTest}=require('node:test');
 jobTest('SQL durable album operation commits snapshot/success together and rechecks revoked actor',async()=>{
   Object.assign(process.env,{BACKGROUND_JOBS_MODE:'bullmq',REDIS_URL:'redis://127.0.0.1:6386'});await jobs.initializeSqlRuntime();

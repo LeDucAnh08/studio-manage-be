@@ -11,7 +11,8 @@ import { sendResponse } from '../utils/response';
 
 export function packageContentRoutes() {
   const router = Router();
-  router.use(sqlProtect, roles(0, 1));
+  router.use(sqlProtect, roles(0, 1, 7));
+  router.use((req, res, next) => (req.method === 'GET' ? next() : roles(0, 1)(req, res, next)));
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: { files: 10, fileSize: 5 * 1024 * 1024, fields: 1, fieldSize: 100 * 1024 },

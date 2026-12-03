@@ -283,41 +283,15 @@ async function interactAlbum(
           }
           photo.selected = body.selected;
         }
-      } else if (
-        photo.deliveryVersion !== workflow.progress.deliveryVersion ||
-        workflow.lifecycle !== 'delivered' ||
-        body.selected !== undefined
-      )
-        throw new WorkflowProblem(409, 'Chỉ góp ý bản bàn giao mới nhất đang chờ nghiệm thu.');
+      } else
+        throw new WorkflowProblem(
+          409,
+          'Hãy gửi phản hồi chung cho toàn album tại trang bàn giao ảnh.',
+        );
       if (body.note !== undefined) {
         if (typeof body.note !== 'string' || body.note.trim().length > 2000)
           throw new WorkflowProblem(400, 'Ghi chú tối đa 2000 ký tự.');
-        const firstDeliveryNote = photo.deliveryVersion > 0 && !photo.note && !!body.note.trim();
         photo.note = body.note.trim();
-        if (firstDeliveryNote) {
-          const message = `Khách góp ý ảnh ${photo.drive.name} trong bản bàn giao ${photo.deliveryVersion}.`;
-          workflow.events.push({
-            action: 'album.photo-note',
-            message,
-            audience: 'admin',
-            at: new Date(),
-          });
-          if (workflow.events.length > 200) workflow.events.splice(0, workflow.events.length - 200);
-          workflow.version++;
-          await workflow.save({ session });
-          await Booking.updateOne(
-            { _id: a.booking },
-            {
-              $push: {
-                events: {
-                  $each: [{ message, audience: 'admin', at: new Date() }],
-                  $slice: -200,
-                },
-              },
-            },
-            { session },
-          );
-        }
       }
       await photo.save({ session });
     } else {

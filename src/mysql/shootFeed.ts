@@ -36,7 +36,7 @@ export async function shootRows(
     where.push('o.service_type=?');
     values.push(service);
   }
-  if (personal || !user.roles.some((role) => role === 0 || role === 1)) {
+  if (personal || !user.roles.some((role) => role === 0 || role === 1 || role === 7)) {
     where.push(
       "EXISTS(SELECT 1 FROM order_crew crew WHERE crew.order_id=o.id AND crew.user_id=? AND crew.phase IN ('assigned','resource'))",
     );
@@ -154,7 +154,7 @@ export async function shootRows(
       completedAt: row.completed_at,
       acceptedAt: row.accepted_at,
       albumStatus: row.album_status,
-      ...(!personal && user.roles.some((role) => role === 0 || role === 1)
+      ...(!personal && user.roles.some((role) => role === 0 || role === 1 || role === 7)
         ? {
             conceptNetReceived: concept ? integer(row.net_received) : undefined,
             refundDue: concept ? integer(row.refund_due) : undefined,
@@ -182,7 +182,7 @@ export function shootFeedRoutes() {
     router.get(
       path,
       sqlProtect,
-      roles(0, 1, 3),
+      roles(0, 1, 3, 7),
       handle(async (req, res) => {
         const user = actor(req);
         if (personal && !user.roles.includes(3))

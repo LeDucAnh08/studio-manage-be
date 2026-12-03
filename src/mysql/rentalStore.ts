@@ -137,7 +137,12 @@ export function rentalFinancials(order: any) {
   };
 }
 export const rentalEvent = (order: any, action: string, message: string, by?: SqlActor) =>
-  order.events.push({ action, message, at: new Date(), actorSqlId: by?.sqlId });
+  order.events.push({
+    action,
+    message: by?.roles.includes(7) ? `Sale ${by.name || by.username}: ${message}` : message,
+    at: new Date(),
+    actorSqlId: by?.sqlId,
+  });
 export function availableStockForPeriod(
   good: number,
   reservations: { quantity: number; receiveDate: string; returnDate: string }[],
@@ -382,7 +387,7 @@ export async function loadRental(
   if (
     !row ||
     (by &&
-      !by.roles.some((role) => role === 0 || role === 1) &&
+      !by.roles.some((role) => role === 0 || role === 1 || role === 7) &&
       (!by.roles.includes(6) || String(row.client_id) !== by.sqlId))
   )
     throw new SqlProblem(404, 'Không tìm thấy đơn thuê.');
@@ -516,7 +521,7 @@ const cleanLine = ({ costumeSqlId: _sql, ...line }: any) => line;
 const cleanQuote = (quote: any): any =>
   quote ? { ...quote, _sqlId: undefined, lines: quote.lines.map(cleanLine) } : null;
 export async function rentalDto(unit: SqlUnit, order: any, by: SqlActor) {
-  const finance = by.roles.some((role) => [0, 1, 6].includes(role));
+  const finance = by.roles.some((role) => [0, 1, 6, 7].includes(role));
   let depositPayment = order.paymentRequests.find((p: any) => p.kind === 'deposit');
   if (order.autoCheckout && order.quote) {
     const raw = await unit.one(

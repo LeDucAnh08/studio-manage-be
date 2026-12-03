@@ -569,7 +569,18 @@ test('Drive albums: public selection, isolation, snapshots and workflow regressi
     assert.equal(retry.workflow.progress.deliveryVersion, 1);
     album = await ok(await call(publicBase(), null, undefined, shareToken));
     const editedPhoto = album.photos.find((p) => p.deliveryVersion === 1);
-    await guest('photo', { photoId: editedPhoto.id, note: 'Thêm sáng một chút' });
+    assert.equal(album.canCommentDelivery, false);
+    assert.equal(
+      (
+        await call(
+          `${publicBase()}/photo`,
+          null,
+          { expectedVersion: album.version, photoId: editedPhoto.id, note: 'Thêm sáng một chút' },
+          shareToken,
+        )
+      ).status,
+      409,
+    );
     assert.equal((await Workflow.findOne()).lifecycle, 'delivered');
     assert.ok(
       [401, 403].includes(

@@ -1,3 +1,4 @@
+import { isOperator, saleYearbookActions } from './salePolicy';
 import { randomBytes } from 'node:crypto';
 import {
   readSql,
@@ -364,6 +365,7 @@ export async function runYearbookAction(
       access = await yearbookAccess(unit, row, user);
     requireState(
       access.admin ||
+        (user.roles.includes(7) && (saleYearbookActions as readonly string[]).includes(action)) ||
         (access.owner && ownerActions.includes(action)) ||
         (access.assigned && photographerActions.includes(action)),
       'Bạn không có quyền thực hiện thao tác này.',
@@ -393,7 +395,9 @@ export async function runYearbookAction(
       'Dữ liệu đã thay đổi. Tải lại trước khi thực hiện.',
     );
     await initializeYearbookWorkflow(unit, row);
-    const admin = () =>
+    const operator = () =>
+        requireState(isOperator(user), 'Chỉ nhân sự điều phối được thao tác.', 403),
+      admin = () =>
         requireState(access.admin, 'Chỉ quản trị viên được thực hiện thao tác này.', 403),
       owner = () => requireState(access.owner, 'Chỉ người đặt được thực hiện thao tác này.', 403);
     const { current: quote } = await yearbookQuote(unit, row.id),
@@ -402,7 +406,7 @@ export async function runYearbookAction(
       schedule = await unit.one('SELECT * FROM schedules WHERE order_id=?', [row.id]);
     switch (action) {
       case 'package.approve': {
-        admin();
+        operator();
         requireState(
           row.agreement &&
             row.intake_status === 'pending' &&
@@ -481,7 +485,7 @@ export async function runYearbookAction(
         break;
       }
       case 'photographer.assign': {
-        admin();
+        operator();
         requireState(
           row.intake_status !== 'rejected' &&
             ['intake', 'quoting', 'awaiting_deposit', 'ready_to_confirm', 'confirmed'].includes(
@@ -533,7 +537,7 @@ export async function runYearbookAction(
         break;
       }
       case 'quote.propose':
-        admin();
+        operator();
         requireState(
           row.intake_status === 'approved' &&
             !row.agreement &&
@@ -565,11 +569,11 @@ export async function runYearbookAction(
         await recordYearbookPayment(unit, row, body, user);
         break;
       case 'resources.confirm':
-        admin();
+        operator();
         await confirmResources(unit, row, body, user);
         break;
       case 'resources.costumes': {
-        admin();
+        operator();
         requireState(
           row.agreement && row.lifecycle === 'confirmed' && schedule,
           'Chỉ chuẩn bị trang phục cho lịch gói đã chốt trước khi chụp.',
@@ -735,7 +739,7 @@ export async function runYearbookAction(
         break;
       }
       case 'change.propose': {
-        admin();
+        operator();
         const change = changes.current;
         requireState(
           change && change._id === String(body.requestId) && change.status === 'requested',
@@ -897,7 +901,7 @@ export async function runYearbookAction(
           'Yêu cầu thay đổi không còn chờ xử lý.',
         );
         requireState(
-          access.admin || action === 'change.withdraw' || change.status === 'proposed',
+          access.operator || action === 'change.withdraw' || change.status === 'proposed',
           'Studio cần gửi đề xuất trước khi khách từ chối.',
         );
         await unit.update('order_changes', 'id', change.id, { status: 'declined' });
@@ -946,7 +950,7 @@ export async function runYearbookAction(
           'member-link.close': 'Đã đóng liên kết nhập thông tin học sinh.',
         } as Record<string, string>
       )[action] || 'Đã cập nhật yêu cầu dịch vụ.',
-      access.admin ? 'client' : 'admin',
+      access.operator ? 'client' : 'admin',
       user,
     );
     await advanceVersion(unit, row.id, body.expectedVersion);

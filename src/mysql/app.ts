@@ -14,6 +14,7 @@ import { shootFeedRoutes } from './shootFeed';
 import { publicRoutes, availabilityRoutes } from './public';
 import { packageContentRoutes } from './packageContent';
 import { feedbackRoutes } from './feedback';
+import { saleProposalRoutes } from './saleProposals';
 import { paymentRoutes } from './sepay';
 import { backgroundRoutes, queuedAlbumRoutes } from './jobs';
 import { sqlError } from './http';
@@ -78,6 +79,7 @@ export function createSqlApp() {
   app.use('/api/users', accounts.users);
   app.use('/api/roles', accounts.roles);
   app.use('/api/account-requests', accounts.accountRequests);
+  app.use('/api/sales/order-proposals', saleProposalRoutes());
   app.use('/api/photographers', portfolioRoutes());
   app.use('/api/photographers', availabilityRoutes());
   app.use('/api/concepts', conceptDiscoveryRoutes());

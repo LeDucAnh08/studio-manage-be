@@ -1,4 +1,5 @@
 import { integer, json, readJson, externalAliases, SqlProblem, type SqlUnit } from './database';
+import { isOperator } from './salePolicy';
 import type { SqlActor } from './http';
 import { vietnamDate } from './catalog';
 import { paymentRequestsForOrder } from './payments';
@@ -31,8 +32,8 @@ export async function yearbookAccess(unit: SqlUnit, row: YearbookRow, user: SqlA
       "SELECT id FROM order_crew WHERE order_id=? AND user_id=? AND phase IN ('assigned','resource') LIMIT 1",
       [row.id, user.sqlId],
     ));
-  if (!admin && !owner && !assigned) throw new SqlProblem(404, 'Không tìm thấy booking');
-  return { admin, owner, assigned };
+  if (!isOperator(user) && !owner && !assigned) throw new SqlProblem(404, 'Không tìm thấy booking');
+  return { admin, owner, assigned, operator: isOperator(user) };
 }
 export async function yearbookEvent(
   unit: SqlUnit,
@@ -47,7 +48,7 @@ export async function yearbookEvent(
     order_id: row.id,
     source,
     action,
-    message,
+    message: user?.roles.includes(7) ? `Sale ${user.name || user.username}: ${message}` : message,
     audience,
     actor_id: user?.sqlId || null,
     occurred_at: new Date(),
@@ -322,7 +323,7 @@ async function photoList(unit: SqlUnit, deliveryId: string, orderId: string) {
 }
 export async function yearbookDto(unit: SqlUnit, row: YearbookRow, user: SqlActor) {
   const access = await yearbookAccess(unit, row, user),
-    monetary = access.admin || access.owner;
+    monetary = access.operator || access.owner;
   const [
     { current: quote, history: quoteHistory },
     payments,
@@ -521,7 +522,7 @@ export async function yearbookDto(unit: SqlUnit, row: YearbookRow, user: SqlActo
       events: events
         .filter(
           (event) =>
-            access.admin ||
+            access.operator ||
             (access.owner
               ? event.audience === 'client'
               : event.audience === 'photographer' ||

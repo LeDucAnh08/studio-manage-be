@@ -124,7 +124,7 @@ export async function albumDto(album: any, staff = false) {
     })),
     finalizedAt: album.finalizedAt,
     latestDeliveryVersion: workflow?.progress.deliveryVersion || 0,
-    canCommentDelivery: workflow?.lifecycle === 'delivered',
+    canCommentDelivery: false,
     canSelect: album.status === 'open' && workflow?.lifecycle === 'editing',
     deliveryVersions: versions,
     photos: photos.map(albumPhotoDto),

@@ -186,11 +186,11 @@ async function parseSchedule(unit: SqlUnit, body: any, existing?: Record<string,
   if (
     bookedBy &&
     String(existing?.booked_by) !== bookedBy &&
-    !(await unit.one('SELECT id FROM users WHERE id=? AND role_id IN (0,1) AND is_active=1', [
+    !(await unit.one('SELECT id FROM users WHERE id=? AND role_id IN (0,1,7) AND is_active=1', [
       bookedBy,
     ]))
   )
-    throw new SqlProblem(400, 'Người phụ trách phải là tài khoản quản trị đang hoạt động.');
+    throw new SqlProblem(400, 'Người phụ trách phải là nhân sự điều phối đang hoạt động.');
   const costumeIds = await Promise.all(
     (Array.isArray(body.costumes) ? body.costumes : []).map((value: any) =>
       unit.resolve('costumes', identity(value), ['costumes']),
@@ -378,10 +378,10 @@ export function scheduleRoutes() {
       sendResponse(res, 200, true, 'OK', data);
     });
   schedules.get('/mine/calendar', roles(3), calendar(true));
-  schedules.get('/photographer/:photographerId/calendar', roles(0, 1), calendar(false));
+  schedules.get('/photographer/:photographerId/calendar', roles(0, 1, 7), calendar(false));
   schedules.get(
     '/',
-    roles(0, 1, 3),
+    roles(0, 1, 3, 7),
     handle(async (req, res) => {
       const paging = staffPage(req),
         result = await readSql(async (unit) => {
@@ -437,7 +437,7 @@ export function scheduleRoutes() {
   );
   schedules.get(
     '/customer/:customer',
-    roles(0, 1, 3),
+    roles(0, 1, 3, 7),
     handle(async (req, res) => {
       const result = await readSql(async (unit) => {
         const cls = await classRow(unit, req.params.customer),
@@ -453,13 +453,23 @@ export function scheduleRoutes() {
   );
   schedules.get(
     '/:id/contract',
-    roles(0, 1),
+    roles(0, 1, 7),
     handle(async (req, res) => {
       const result = await readSql(async (unit) => {
         const row = await scheduleRow(unit, req.params.id, actor(req)),
           dto = await scheduleDto(unit, row);
         let quote = null;
         if (dto.conceptOrder) throw new SqlProblem(409, 'Quản lý lịch này qua hồ sơ concept.');
+        if (
+          req.method !== 'GET' &&
+          actor(req).roles.includes(7) &&
+          (!row.order_id ||
+            Object.keys(req.body).some((key) => !['notes', 'bookedBy'].includes(key)))
+        )
+          throw new SqlProblem(
+            403,
+            'Sale chỉ cập nhật ghi chú và người phụ trách; đổi lịch qua hồ sơ đơn.',
+          );
         if (row.order_id) {
           const quotes = await yearbookQuote(unit, row.order_id),
             version =
@@ -521,7 +531,7 @@ export function scheduleRoutes() {
   );
   schedules.get(
     '/:id',
-    roles(0, 1, 3),
+    roles(0, 1, 3, 7),
     handle(async (req, res) =>
       sendResponse(
         res,
@@ -582,12 +592,12 @@ export function scheduleRoutes() {
   );
   schedules.put(
     '/:id',
-    roles(0, 1),
+    roles(0, 1, 7),
     handle(async (req, res) => {
       if ('workflowBooking' in req.body || 'conceptOrder' in req.body)
         throw new SqlProblem(400, 'Liên kết đơn chỉ được quản lý qua luồng dịch vụ.');
       const result = await transaction(async (unit) => {
-        const user = await lockActor(unit, actor(req), [0, 1]),
+        const user = await lockActor(unit, actor(req), [0, 1, 7]),
           row = await scheduleRow(unit, req.params.id, user, true),
           resourceFields = [
             'customer',
@@ -602,6 +612,16 @@ export function scheduleRoutes() {
             'supportPhotographers',
             'status',
           ];
+        if (
+          req.method !== 'GET' &&
+          actor(req).roles.includes(7) &&
+          (!row.order_id ||
+            Object.keys(req.body).some((key) => !['notes', 'bookedBy'].includes(key)))
+        )
+          throw new SqlProblem(
+            403,
+            'Sale chỉ cập nhật ghi chú và người phụ trách; đổi lịch qua hồ sơ đơn.',
+          );
         if (row.order_id) {
           if (resourceFields.some((field) => field in req.body))
             throw new SqlProblem(409, 'Lịch liên kết với đơn phải thay đổi qua luồng dịch vụ.');
@@ -621,13 +641,13 @@ export function scheduleRoutes() {
               id &&
               String(row.booked_by) !== id &&
               !(await unit.one(
-                'SELECT id FROM users WHERE id=? AND role_id IN (0,1) AND is_active=1',
+                'SELECT id FROM users WHERE id=? AND role_id IN (0,1,7) AND is_active=1',
                 [id],
               ))
             )
               throw new SqlProblem(
                 400,
-                'Người phụ trách phải là tài khoản quản trị đang hoạt động.',
+                'Người phụ trách phải là nhân sự điều phối đang hoạt động.',
               );
             update.booked_by = id;
           }
@@ -648,7 +668,7 @@ export function scheduleRoutes() {
     roles(0, 1),
     handle(async (req, res) => {
       const deleted = await transaction(async (unit) => {
-        const user = await lockActor(unit, actor(req), [0, 1]),
+        const user = await lockActor(unit, actor(req), [0, 1, 7]),
           row = await scheduleRow(unit, req.params.id, user, true);
         if (row.order_id)
           throw new SqlProblem(409, 'Lịch liên kết với đơn không được xóa qua đường dẫn cũ.');

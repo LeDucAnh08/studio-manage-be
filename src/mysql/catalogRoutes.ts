@@ -72,7 +72,8 @@ async function protectInventory(unit: SqlUnit, id: string, next: CostumeInventor
 
 export function catalogRoutes() {
   const types = Router();
-  types.use(sqlProtect, roles(0, 1));
+  types.use(sqlProtect, roles(0, 1, 7));
+  types.use((req, res, next) => (req.method === 'GET' ? next() : roles(0, 1)(req, res, next)));
   types.get(
     '/',
     handle(async (_req, res) => sendResponse(res, 200, true, 'OK', await readSql(costumeTypes))),
@@ -119,7 +120,8 @@ export function catalogRoutes() {
   );
 
   const costumes = Router();
-  costumes.use(sqlProtect, roles(0, 1));
+  costumes.use(sqlProtect, roles(0, 1, 7));
+  costumes.use((req, res, next) => (req.method === 'GET' ? next() : roles(0, 1)(req, res, next)));
   costumes.get(
     '/',
     handle(async (_req, res) =>
@@ -223,7 +225,8 @@ export function catalogRoutes() {
   );
 
   const packages = Router();
-  packages.use(sqlProtect, roles(0, 1));
+  packages.use(sqlProtect, roles(0, 1, 7));
+  packages.use((req, res, next) => (req.method === 'GET' ? next() : roles(0, 1)(req, res, next)));
   packages.get(
     '/',
     handle(async (_req, res) => {

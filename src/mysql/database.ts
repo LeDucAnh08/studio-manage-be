@@ -269,7 +269,13 @@ export async function externalAliases(
 export async function transaction<T>(
   work: (unit: SqlUnit) => Promise<T>,
   resources = false,
+  existingUnit?: SqlUnit,
 ): Promise<T> {
+  // Proposal acceptance and the normal checkout must commit or roll back together.
+  if (existingUnit) {
+    if (resources) await existingUnit.lockResources();
+    return work(existingUnit);
+  }
   for (let attempt = 0; ; attempt++) {
     const connection = await sqlPool().getConnection();
     let committing = false;

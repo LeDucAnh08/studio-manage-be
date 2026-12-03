@@ -758,13 +758,13 @@ export async function executeAlbumCommand(
           }
           p.selected = b.selected;
         }
-      } else if (
-        service !== 'yearbook' ||
-        p.version !== access.order.delivery_version ||
-        access.order.lifecycle !== 'delivered' ||
-        b.selected !== undefined
-      )
-        throw new SqlProblem(409, 'Chỉ góp ý bản bàn giao mới nhất đang chờ nghiệm thu.');
+      } else
+        throw new SqlProblem(
+          409,
+          service === 'yearbook'
+            ? 'Hãy gửi phản hồi chung cho toàn album tại trang bàn giao ảnh.'
+            : 'Chỉ góp ý bản bàn giao mới nhất đang chờ nghiệm thu.',
+        );
       await unit.update('album_photos', 'id', id, {
         selected: p.selected,
         note: b.note === undefined ? p.note : text(b.note, 2000, false),

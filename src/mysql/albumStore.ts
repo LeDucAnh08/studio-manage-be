@@ -280,7 +280,7 @@ export async function albumDto(
       })),
       finalizedAt: a.finalized_at,
       latestDeliveryVersion: Number(access.order.delivery_version || 0),
-      canCommentDelivery: access.order.lifecycle === 'delivered',
+      canCommentDelivery: false,
       canSelect: a.status === 'open' && access.order.lifecycle === 'editing',
       deliveryVersions: versions
         .filter((d) => d.source === 'drive' || photos.some((p) => p.version === d.version))

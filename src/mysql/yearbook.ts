@@ -1,3 +1,4 @@
+import { isOperator } from './salePolicy';
 import { Router } from 'express';
 import {
   readSql,
@@ -44,7 +45,7 @@ export { expireYearbookBookings } from './yearbookActions';
 function requireState(ok: unknown, message: string, status = 409): asserts ok {
   if (!ok) throw new SqlProblem(status, message);
 }
-function readAgreement(
+export function readAgreement(
   input: any,
   pkg: Record<string, any>,
   members: number,
@@ -177,7 +178,7 @@ export async function yearbookFeed(
   if (user.roles.includes(6)) {
     where.push('o.client_id=?');
     values.push(user.sqlId);
-  } else if (!isYearbookAdmin(user) || options.photographerOnly) {
+  } else if (!isOperator(user) || options.photographerOnly) {
     where.push(
       "EXISTS(SELECT 1 FROM order_crew crew WHERE crew.order_id=o.id AND crew.user_id=? AND crew.phase IN ('assigned','resource'))",
     );
@@ -308,7 +309,7 @@ export async function yearbookFeed(
         ? { status: row.package_reservation_status, expiresAt: row.package_reservation_expires_at }
         : null,
       thumbnailUrl: image ? '/api/media/packages/' + encodeURIComponent(image) : undefined,
-      ...(isYearbookAdmin(user) || String(row.client_id) === user.sqlId
+      ...(isOperator(user) || String(row.client_id) === user.sqlId
         ? {
             payment: {
               netReceived: net,
@@ -321,7 +322,7 @@ export async function yearbookFeed(
   });
   return { data, pagination: { total, page, limit } };
 }
-async function createYearbook(unit: SqlUnit, user: SqlActor, input: any, key?: string) {
+export async function createYearbook(unit: SqlUnit, user: SqlActor, input: any, key?: string) {
   const packageValue = entityId(input.packageId),
     members = integer(input.members, 'Sĩ số', 1, 1000),
     contactName = text(input.contactName, 100),
@@ -544,14 +545,14 @@ export function yearbookRoutes() {
     const result = await readSql((unit) => yearbookFeed(unit, actor(req), req.query));
     sendResponse(res, 200, true, 'OK', result.data, result.pagination);
   });
-  workflows.get('/', roles(0, 1, 3, 6), listWorkflow);
-  bookings.get('/workflow', roles(0, 1, 3, 6), listWorkflow);
+  workflows.get('/', roles(0, 1, 3, 6, 7), listWorkflow);
+  bookings.get('/workflow', roles(0, 1, 3, 6, 7), listWorkflow);
   bookings.get(
     '/notifications',
-    roles(0, 1, 6),
+    roles(0, 1, 6, 7),
     handle(async (req, res) => {
       const user = actor(req),
-        admin = isYearbookAdmin(user),
+        admin = isOperator(user),
         rows = await readSql(async (unit) => {
           const events = await unit.rows(
             `SELECT e.*,o.client_id FROM order_events e JOIN orders o ON o.id=e.order_id WHERE o.service_type='yearbook' AND e.audience=?${admin ? '' : ' AND o.client_id=?'} ORDER BY e.occurred_at DESC,e.id DESC LIMIT 100`,
@@ -572,7 +573,7 @@ export function yearbookRoutes() {
   );
   bookings.post(
     '/notifications/read',
-    roles(0, 1, 6),
+    roles(0, 1, 6, 7),
     handle(async (req, res) => {
       const at = new Date(req.body.at);
       requireState(
@@ -592,7 +593,7 @@ export function yearbookRoutes() {
   );
   bookings.get(
     '/',
-    roles(0, 1, 6),
+    roles(0, 1, 6, 7),
     handle(async (req, res) => {
       await expireYearbookBookings();
       const user = actor(req),
@@ -643,11 +644,11 @@ export function yearbookRoutes() {
       ),
     );
   });
-  bookings.get('/workflow/:id', roles(0, 1, 3, 6), getWorkflow);
-  bookings.get('/:id/workflow', roles(0, 1, 3, 6), getWorkflow);
+  bookings.get('/workflow/:id', roles(0, 1, 3, 6, 7), getWorkflow);
+  bookings.get('/:id/workflow', roles(0, 1, 3, 6, 7), getWorkflow);
   bookings.post(
     '/:id/workflow/actions',
-    roles(0, 1, 3, 6),
+    roles(0, 1, 3, 6, 7),
     handle(async (req, res) =>
       sendResponse(
         res,
@@ -665,16 +666,16 @@ export function yearbookRoutes() {
   );
   bookings.post(
     '/:id/workflow/members',
-    roles(6),
+    roles(6, 7),
     handle(async (req, res) => {
       const raw = req.get('Idempotency-Key'),
         key = raw ? commandKey(raw) : undefined;
       const id = await transaction(async (unit) => {
-        const user = await lockActor(unit, actor(req), [6]),
+        const user = await lockActor(unit, actor(req), [6, 7]),
           row = await loadYearbook(unit, req.params.id, true);
         requireState(
-          row.client_id === user.sqlId,
-          'Chỉ người đặt được sửa danh sách học sinh.',
+          row.client_id === user.sqlId || user.roles.includes(7),
+          'Chỉ người đặt hoặc Sale được sửa danh sách học sinh.',
           403,
         );
         requireState(row.workflow_created_at, 'Chưa có workflow.', 404);
@@ -725,7 +726,7 @@ export function yearbookRoutes() {
   );
   bookings.patch(
     '/:id/review',
-    roles(0, 1),
+    roles(0, 1, 7),
     handle(async (req, res) => {
       const status = req.body.status,
         note = text(req.body.note, 2000);
@@ -744,7 +745,7 @@ export function yearbookRoutes() {
         return;
       }
       await transaction(async (unit) => {
-        const user = await lockActor(unit, actor(req), [0, 1]),
+        const user = await lockActor(unit, actor(req), [0, 1, 7]),
           row = await loadYearbook(unit, req.params.id, true);
         requireState(
           row.intake_status === 'pending' && +new Date(row.requested_start_at) > Date.now(),
@@ -803,7 +804,7 @@ export function yearbookRoutes() {
   );
   bookings.get(
     '/:id',
-    roles(0, 1, 6),
+    roles(0, 1, 6, 7),
     handle(async (req, res) => {
       const result = await readSql(async (unit) => {
         const row = await loadYearbook(unit, req.params.id);

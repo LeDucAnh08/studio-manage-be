@@ -1,5 +1,6 @@
+import { isOperator, saleConceptActions } from './salePolicy';
 import { Router } from 'express';
-import { readSql, transaction, SqlProblem, integer, json } from './database';
+import { readSql, transaction, SqlProblem, integer, json, type SqlUnit } from './database';
 import { actor, handle, roles, type SqlActor } from './http';
 import { sqlProtect, lockActor } from './accounts';
 import { advanceVersion, claimCommand, commandKey, digest } from './commands';
@@ -58,196 +59,205 @@ export async function expireConceptOrdersSql(now = new Date()) {
     return rows.length;
   }, true);
 }
-export async function checkoutConceptSql(by: SqlActor, body: any, keyValue: unknown) {
+export async function checkoutConceptSql(
+  by: SqlActor,
+  body: any,
+  keyValue: unknown,
+  existingUnit?: SqlUnit,
+) {
   const key = commandKey(keyValue),
     fingerprint = digest(body);
-  return transaction(async (unit) => {
-    await lockActor(unit, by, [6]);
-    const prior = await unit.one(
-      "SELECT id,creation_fingerprint FROM orders WHERE client_id=? AND service_type='concept' AND creation_key=? FOR UPDATE",
-      [by.sqlId, key],
-    );
-    if (prior) {
-      assert(prior.creation_fingerprint === fingerprint, 'Khóa checkout đã được dùng.');
-      return {
-        replay: true,
-        data: await conceptOrderDto(unit, await loadConceptOrder(unit, String(prior.id), by), by),
-      };
-    }
-    if (process.env.CUSTOMER_EMAIL_VERIFICATION_ENABLED === 'true') {
-      const user = await unit.one('SELECT email,email_verified_at FROM users WHERE id=?', [
-        by.sqlId,
-      ]);
-      assert(user?.email && user.email_verified_at, 'Xác thực email trước khi đặt cọc.', 403);
-    }
-    const pending = await unit.one<{ count: string }>(
-      "SELECT COUNT(*) AS count FROM concept_orders c JOIN orders o ON o.id=c.order_id WHERE o.client_id=? AND c.status='awaiting_deposit' AND c.reservation_status='held' AND c.reservation_expires_at>UTC_TIMESTAMP(3)",
-      [by.sqlId],
-    );
-    assert(integer(pending!.count) < 2, 'Bạn đang có hai đơn chờ cọc.');
-    const { row, pkg } = await loadConceptPackage(unit, body.packageId);
-    assert(
-      body.packageVersion === pkg.version && body.accepted === true,
-      'Kiểm tra và đồng ý giá gói hiện tại.',
-    );
-    const { start, end } = conceptRange(pkg, body.startAt),
-      people = integer(body.people, 'Số người', 1, pkg.maxPeople),
-      phone = text(body.phone, 25);
-    assert(/^(?:0\d{9}|\+84\d{9})$/.test(phone), 'Số điện thoại không hợp lệ.', 400);
-    assert(
-      Array.isArray(body.references) && body.references.length <= 10,
-      'Tối đa 10 link ảnh mẫu.',
-      400,
-    );
-    const now = new Date(),
-      expiresAt = new Date(+now + 15 * 60000),
-      snapshot = {
-        ...pkg,
-        conceptName: row.name,
-        deposit: Math.ceil((pkg.price * 30) / 100),
-        policyVersion: 1,
-        depositPercent: 30,
-        holdMinutes: 15,
-        freeFeedbackRounds: 2,
-        acceptedAt: now,
-      };
-    const input = body.wardrobeMeasurements,
-      measurementMode = input !== undefined,
-      costumeInput = measurementMode && body.costumes === undefined ? [] : body.costumes;
-    assert(
-      Array.isArray(costumeInput) && costumeInput.length <= 100,
-      'Danh sách trang phục không hợp lệ.',
-      400,
-    );
-    const measurements: any[] = [];
-    if (measurementMode) {
+  return transaction(
+    async (unit) => {
+      await lockActor(unit, by, [6]);
+      const prior = await unit.one(
+        "SELECT id,creation_fingerprint FROM orders WHERE client_id=? AND service_type='concept' AND creation_key=? FOR UPDATE",
+        [by.sqlId, key],
+      );
+      if (prior) {
+        assert(prior.creation_fingerprint === fingerprint, 'Khóa checkout đã được dùng.');
+        return {
+          replay: true,
+          data: await conceptOrderDto(unit, await loadConceptOrder(unit, String(prior.id), by), by),
+        };
+      }
+      if (process.env.CUSTOMER_EMAIL_VERIFICATION_ENABLED === 'true') {
+        const user = await unit.one('SELECT email,email_verified_at FROM users WHERE id=?', [
+          by.sqlId,
+        ]);
+        assert(user?.email && user.email_verified_at, 'Xác thực email trước khi đặt cọc.', 403);
+      }
+      const pending = await unit.one<{ count: string }>(
+        "SELECT COUNT(*) AS count FROM concept_orders c JOIN orders o ON o.id=c.order_id WHERE o.client_id=? AND c.status='awaiting_deposit' AND c.reservation_status='held' AND c.reservation_expires_at>UTC_TIMESTAMP(3)",
+        [by.sqlId],
+      );
+      assert(integer(pending!.count) < 2, 'Bạn đang có hai đơn chờ cọc.');
+      const { row, pkg } = await loadConceptPackage(unit, body.packageId);
       assert(
-        Array.isArray(input) &&
-          input.length <= 100 &&
-          (pkg.costumeCount > 0
-            ? input.length === people
-            : input.length === 0 || input.length === people) &&
-          costumeInput.length === 0,
-        'Điền size, chiều cao và cân nặng cho từng người để studio chuẩn bị trang phục.',
+        body.packageVersion === pkg.version && body.accepted === true,
+        'Kiểm tra và đồng ý giá gói hiện tại.',
+      );
+      const { start, end } = conceptRange(pkg, body.startAt),
+        people = integer(body.people, 'Số người', 1, pkg.maxPeople),
+        phone = text(body.phone, 25);
+      assert(/^(?:0\d{9}|\+84\d{9})$/.test(phone), 'Số điện thoại không hợp lệ.', 400);
+      assert(
+        Array.isArray(body.references) && body.references.length <= 10,
+        'Tối đa 10 link ảnh mẫu.',
         400,
       );
-      for (const person of input) {
-        const size = text(person?.size, 12);
+      const now = new Date(),
+        expiresAt = new Date(+now + 15 * 60000),
+        snapshot = {
+          ...pkg,
+          conceptName: row.name,
+          deposit: Math.ceil((pkg.price * 30) / 100),
+          policyVersion: 1,
+          depositPercent: 30,
+          holdMinutes: 15,
+          freeFeedbackRounds: 2,
+          acceptedAt: now,
+        };
+      const input = body.wardrobeMeasurements,
+        measurementMode = input !== undefined,
+        costumeInput = measurementMode && body.costumes === undefined ? [] : body.costumes;
+      assert(
+        Array.isArray(costumeInput) && costumeInput.length <= 100,
+        'Danh sách trang phục không hợp lệ.',
+        400,
+      );
+      const measurements: any[] = [];
+      if (measurementMode) {
         assert(
-          typeof person?.heightCm === 'number' &&
-            Number.isFinite(person.heightCm) &&
-            person.heightCm >= 30 &&
-            person.heightCm <= 250 &&
-            typeof person?.weightKg === 'number' &&
-            Number.isFinite(person.weightKg) &&
-            person.weightKg >= 1 &&
-            person.weightKg <= 350,
-          'Chiều cao hoặc cân nặng không hợp lệ.',
+          Array.isArray(input) &&
+            input.length <= 100 &&
+            (pkg.costumeCount > 0
+              ? input.length === people
+              : input.length === 0 || input.length === people) &&
+            costumeInput.length === 0,
+          'Điền size, chiều cao và cân nặng cho từng người để studio chuẩn bị trang phục.',
           400,
         );
-        measurements.push({ size, heightCm: person.heightCm, weightKg: person.weightKg });
+        for (const person of input) {
+          const size = text(person?.size, 12);
+          assert(
+            typeof person?.heightCm === 'number' &&
+              Number.isFinite(person.heightCm) &&
+              person.heightCm >= 30 &&
+              person.heightCm <= 250 &&
+              typeof person?.weightKg === 'number' &&
+              Number.isFinite(person.weightKg) &&
+              person.weightKg >= 1 &&
+              person.weightKg <= 350,
+            'Chiều cao hoặc cân nặng không hợp lệ.',
+            400,
+          );
+          measurements.push({ size, heightCm: person.heightCm, weightKg: person.weightKg });
+        }
       }
-    }
-    const costumes: any[] = [],
-      seen = new Set<string>();
-    for (const costume of costumeInput) {
-      const id = await unit.resolve('costumes', costume?.costumeId, ['costumes']),
-        size = text(costume?.size, 12),
-        key = id + ':' + size;
-      assert(!seen.has(key), 'Trang phục bị trùng.', 400);
-      seen.add(key);
-      costumes.push({
-        costumeSqlId: id,
-        costumeId: await unit.external('costumes', id, 'costumes'),
-        size,
-        quantity: integer(costume.quantity, 'Số lượng', 1, 100),
+      const costumes: any[] = [],
+        seen = new Set<string>();
+      for (const costume of costumeInput) {
+        const id = await unit.resolve('costumes', costume?.costumeId, ['costumes']),
+          size = text(costume?.size, 12),
+          key = id + ':' + size;
+        assert(!seen.has(key), 'Trang phục bị trùng.', 400);
+        seen.add(key);
+        costumes.push({
+          costumeSqlId: id,
+          costumeId: await unit.external('costumes', id, 'costumes'),
+          size,
+          quantity: integer(costume.quantity, 'Số lượng', 1, 100),
+        });
+      }
+      const photographerSqlId = await unit.resolve('users', body.photographerId, ['users']);
+      const draft: any = {
+        snapshot,
+        startAt: start,
+        endAt: end,
+        conceptSqlId: String(row.id),
+        photographerSqlId,
+        costumes,
+      };
+      await validateConceptResources(unit, draft);
+      const id = await unit.insert('orders', {
+        service_type: 'concept',
+        client_id: by.sqlId,
+        creation_key: key,
+        creation_fingerprint: fingerprint,
+        contact_name: text(body.contactName, 100),
+        phone,
+        note: null,
+        version: 0,
+        created_at: now,
+        updated_at: now,
       });
-    }
-    const photographerSqlId = await unit.resolve('users', body.photographerId, ['users']);
-    const draft: any = {
-      snapshot,
-      startAt: start,
-      endAt: end,
-      conceptSqlId: String(row.id),
-      photographerSqlId,
-      costumes,
-    };
-    await validateConceptResources(unit, draft);
-    const id = await unit.insert('orders', {
-      service_type: 'concept',
-      client_id: by.sqlId,
-      creation_key: key,
-      creation_fingerprint: fingerprint,
-      contact_name: text(body.contactName, 100),
-      phone,
-      note: null,
-      version: 0,
-      created_at: now,
-      updated_at: now,
-    });
-    await unit.execute(
-      "INSERT INTO concept_orders (order_id,service_type,concept_id,snapshot,people,brief,reference_links,start_at,end_at,original_start_at,status,reservation_status,reservation_expires_at,wardrobe_status,reschedule_count,refund_due,retained) VALUES (?,'concept',?,?,?,?,?,?,?,?,'awaiting_deposit','held',?,'pending',0,0,0)",
-      [
-        id,
-        row.id,
-        json(snapshot),
-        people,
-        text(body.brief, 4000, false),
-        json(body.references.map(referenceLink)),
-        start,
-        end,
-        start,
+      await unit.execute(
+        "INSERT INTO concept_orders (order_id,service_type,concept_id,snapshot,people,brief,reference_links,start_at,end_at,original_start_at,status,reservation_status,reservation_expires_at,wardrobe_status,reschedule_count,refund_due,retained) VALUES (?,'concept',?,?,?,?,?,?,?,?,'awaiting_deposit','held',?,'pending',0,0,0)",
+        [
+          id,
+          row.id,
+          json(snapshot),
+          people,
+          text(body.brief, 4000, false),
+          json(body.references.map(referenceLink)),
+          start,
+          end,
+          start,
+          expiresAt,
+        ],
+      );
+      await unit.insert('order_crew', {
+        order_id: id,
+        user_id: photographerSqlId,
+        role: 'photographer',
+        phase: 'assigned',
+        start_at: start,
+        end_at: end,
+      });
+      for (const [position, person] of measurements.entries())
+        await unit.insert('concept_participants', {
+          order_id: id,
+          position,
+          size: person.size,
+          height_cm: person.heightCm,
+          weight_kg: person.weightKg,
+        });
+      for (const costume of costumes)
+        await unit.insert('costume_reservations', {
+          order_id: id,
+          costume_id: costume.costumeSqlId,
+          size: costume.size,
+          quantity: costume.quantity,
+          receive_date: dayString(start),
+          return_date: dayString(end),
+          phase: 'concept',
+          status: 'held',
+          expires_at: expiresAt,
+          name_snapshot: costume.name,
+        });
+      await createPaymentRequest(unit, {
+        orderId: id,
+        kind: 'deposit',
+        amount: snapshot.deposit,
         expiresAt,
-      ],
-    );
-    await unit.insert('order_crew', {
-      order_id: id,
-      user_id: photographerSqlId,
-      role: 'photographer',
-      phase: 'assigned',
-      start_at: start,
-      end_at: end,
-    });
-    for (const [position, person] of measurements.entries())
-      await unit.insert('concept_participants', {
-        order_id: id,
-        position,
-        size: person.size,
-        height_cm: person.heightCm,
-        weight_kg: person.weightKg,
       });
-    for (const costume of costumes)
-      await unit.insert('costume_reservations', {
+      await unit.insert('order_events', {
         order_id: id,
-        costume_id: costume.costumeSqlId,
-        size: costume.size,
-        quantity: costume.quantity,
-        receive_date: dayString(start),
-        return_date: dayString(end),
-        phase: 'concept',
-        status: 'held',
-        expires_at: expiresAt,
-        name_snapshot: costume.name,
+        source: 'concept',
+        action: 'checkout',
+        message: 'Đang giữ chỗ 15 phút; chờ cọc 30%.',
+        actor_id: by.sqlId,
+        occurred_at: now,
       });
-    await createPaymentRequest(unit, {
-      orderId: id,
-      kind: 'deposit',
-      amount: snapshot.deposit,
-      expiresAt,
-    });
-    await unit.insert('order_events', {
-      order_id: id,
-      source: 'concept',
-      action: 'checkout',
-      message: 'Đang giữ chỗ 15 phút; chờ cọc 30%.',
-      actor_id: by.sqlId,
-      occurred_at: now,
-    });
-    return {
-      replay: false,
-      data: await conceptOrderDto(unit, await loadConceptOrder(unit, id, by), by),
-    };
-  }, true);
+      return {
+        replay: false,
+        data: await conceptOrderDto(unit, await loadConceptOrder(unit, id, by), by),
+      };
+    },
+    true,
+    existingUnit,
+  );
 }
 export async function conceptCommandSql(
   value: string,
@@ -259,6 +269,8 @@ export async function conceptCommandSql(
   const key = commandKey(keyValue);
   return transaction(async (unit) => {
     await lockActor(unit, by);
+    if (by.roles.includes(7) && !(saleConceptActions as readonly string[]).includes(operation))
+      throw new SqlProblem(403, 'Sale chỉ được phân công hậu kỳ và chuẩn bị/nhận trả trang phục.');
     const order = await loadConceptOrder(unit, value, by, true),
       fingerprint = digest({ actor: by._id, operation, ...body });
     if (
@@ -302,7 +314,7 @@ export async function conceptCommandSql(
         break;
       case 'assign': {
         assert(
-          adminConcept(by) && ['confirmed', 'shot'].includes(order.status),
+          isOperator(by) && ['confirmed', 'shot'].includes(order.status),
           'Không được phân công.',
           403,
         );
@@ -320,7 +332,7 @@ export async function conceptCommandSql(
       }
       case 'wardrobe':
         assert(
-          adminConcept(by) && ['confirmed', 'shot'].includes(order.status),
+          isOperator(by) && ['confirmed', 'shot'].includes(order.status),
           'Không được cập nhật trang phục.',
           403,
         );
@@ -542,7 +554,7 @@ export function conceptOrderRoutes() {
       await readSql(async (unit) => {
         const clauses = ["o.service_type='concept'"],
           params: unknown[] = [];
-        if (!adminConcept(by)) {
+        if (!isOperator(by)) {
           if (by.roles.includes(6)) {
             clauses.push('o.client_id=?');
             params.push(by.sqlId);
@@ -585,7 +597,7 @@ export function conceptOrderRoutes() {
   );
   router.get(
     '/staff',
-    roles(0, 1),
+    roles(0, 1, 7),
     handle(async (_req, res) => {
       sendResponse(
         res,
@@ -610,7 +622,7 @@ export function conceptOrderRoutes() {
   );
   router.get(
     '/calendar-holds',
-    roles(0, 1, 3),
+    roles(0, 1, 3, 7),
     handle(async (req, res) => {
       const by = actor(req);
       sendResponse(
@@ -621,11 +633,11 @@ export function conceptOrderRoutes() {
         await readSql(async (unit) => {
           const rows = await unit.rows(
               "SELECT o.id FROM orders o JOIN concept_orders c ON c.order_id=o.id WHERE c.status='awaiting_deposit' AND c.reservation_status='held' AND c.reservation_expires_at>UTC_TIMESTAMP(3)" +
-                (adminConcept(by)
+                (isOperator(by)
                   ? ''
                   : " AND EXISTS (SELECT 1 FROM order_crew cr WHERE cr.order_id=o.id AND cr.user_id=? AND cr.role='photographer')") +
                 ' ORDER BY c.start_at LIMIT 10000',
-              adminConcept(by) ? [] : [by.sqlId],
+              isOperator(by) ? [] : [by.sqlId],
             ),
             data = [];
           for (const row of rows) {

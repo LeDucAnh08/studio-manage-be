@@ -11,7 +11,7 @@ import { requireClientPortal } from '../middleware/featureFlags';
 
 type UserRow = {
   id: string;
-  role_id: 0 | 1 | 3 | 6;
+  role_id: 0 | 1 | 3 | 6 | 7;
   username: string;
   name: string | null;
   email: string | null;
@@ -24,8 +24,8 @@ type UserRow = {
 };
 const publicColumns =
   'CAST(id AS CHAR) AS id,role_id,username,name,email,is_active,email_verified_at,notification_read_at,created_at,updated_at';
-export const ACTIVE_ROLES = [0, 1, 3, 6] as const;
-export function oneRole(value: unknown): 0 | 1 | 3 | 6 {
+export const ACTIVE_ROLES = [0, 1, 3, 6, 7] as const;
+export function oneRole(value: unknown): 0 | 1 | 3 | 6 | 7 {
   if (!Array.isArray(value) || value.length !== 1 || !ACTIVE_ROLES.includes(value[0]))
     throw new SqlProblem(400, 'Chọn đúng một vai trò hợp lệ cho tài khoản.');
   return value[0];
@@ -319,7 +319,7 @@ export function accountsRoutes() {
       );
       sendResponse(res, 200, true, 'OK', rows);
     });
-  users.get('/photographers', roles(0, 1, 3), list('WHERE role_id=3 AND is_active=1'));
+  users.get('/photographers', roles(0, 1, 3, 7), list('WHERE role_id=3 AND is_active=1'));
   users.get(
     '/photographers/manage',
     roles(0, 1),
@@ -356,7 +356,7 @@ export function accountsRoutes() {
       sendResponse(res, 200, true, 'OK', result);
     }),
   );
-  users.get('/coordinators', roles(0, 1), list('WHERE role_id IN (0,1) AND is_active=1'));
+  users.get('/coordinators', roles(0, 1, 7), list('WHERE role_id IN (0,1,7) AND is_active=1'));
   users.use(roles(0, 1));
   users.get('/', list(''));
   users.get(

@@ -129,7 +129,8 @@ function studentInput(body: any) {
 export function classStudentRoutes() {
   const customers = Router(),
     students = Router();
-  customers.use(sqlProtect, roles(0, 1));
+  customers.use(sqlProtect, roles(0, 1, 7));
+  customers.use((req, res, next) => (req.method === 'GET' ? next() : roles(0, 1)(req, res, next)));
   students.use(sqlProtect, roles(0, 1));
   customers.get(
     '/',

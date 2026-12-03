@@ -14,7 +14,7 @@
     "check": "tsc --noEmit && prettier --check \"src/**/*.{ts,json}\"",
     "test": "node --require ./tests/environment.cjs --test tests/client-bookings.cjs tests/account-requests.cjs tests/costume-catalog.cjs tests/rental-access.cjs tests/phase1-mongo-integration.cjs tests/booking-costumes.cjs tests/customer-order-views.cjs tests/photographer-assignment.cjs tests/booking-expiry.cjs tests/package-content.cjs tests/package-booking.cjs tests/sepay-deposits.cjs tests/email-notifications.cjs tests/booking-delivery.cjs tests/booking-album.cjs tests/rental-auto-checkout.cjs tests/concept-booking.cjs tests/photographer-portfolio.cjs tests/shoot-orders.cjs tests/customer-validation.cjs tests/customer-session.cjs tests/admin-dashboard.cjs tests/class-students.cjs tests/order-thumbnails.cjs tests/retired-roles.cjs tests/telegram-removal.cjs tests/queue-config.cjs tests/roles.cjs tests/remove-seasons.cjs tests/classes.cjs tests/package-detail-store.cjs tests/shared-album-store.cjs tests/concept-detail-store.cjs",
     "test:contract": "node --require ./tests/environment.cjs --test tests/client-bookings.cjs tests/account-requests.cjs tests/costume-catalog.cjs tests/rental-access.cjs tests/package-content.cjs tests/customer-session.cjs tests/admin-dashboard.cjs",
-    "test:mysql": "node --require ./tests/environment.cjs --test --test-concurrency=1 tests/mysql-foundation.cjs tests/mysql-yearbook.cjs tests/mysql-service-orders.cjs tests/mysql-staff-api.cjs tests/mysql-albums.cjs tests/mysql-album-import.cjs tests/mysql-album-transport.cjs tests/mysql-files.cjs",
+    "test:mysql": "node --require ./tests/environment.cjs --test --test-concurrency=1 tests/mysql-foundation.cjs tests/mysql-sale.cjs tests/mysql-yearbook.cjs tests/mysql-service-orders.cjs tests/mysql-staff-api.cjs tests/mysql-albums.cjs tests/mysql-album-import.cjs tests/mysql-album-transport.cjs tests/mysql-files.cjs",
     "test:integration": "node --require ./tests/environment.cjs --test tests/phase1-mongo-integration.cjs tests/booking-costumes.cjs tests/customer-order-views.cjs tests/photographer-assignment.cjs tests/booking-expiry.cjs tests/sepay-deposits.cjs tests/email-notifications.cjs tests/booking-delivery.cjs tests/booking-album.cjs tests/rental-auto-checkout.cjs",
     "test:booking-costumes": "node --require ./tests/environment.cjs --test tests/booking-costumes.cjs",
     "test:package-content": "node --require ./tests/environment.cjs --test tests/package-content.cjs",
@@ -52,7 +52,8 @@
     "migrate:concept-details": "ts-node src/utils/renameConceptDetails.ts",
     "test:concept-details": "node --require ./tests/environment.cjs --test tests/concept-detail-store.cjs",
     "test:album-store": "node --require ./tests/environment.cjs --test tests/shared-album-store.cjs",
-    "test:package-details": "node --require ./tests/environment.cjs --test tests/package-content.cjs tests/package-detail-store.cjs tests/order-thumbnails.cjs"
+    "test:package-details": "node --require ./tests/environment.cjs --test tests/package-content.cjs tests/package-detail-store.cjs tests/order-thumbnails.cjs",
+    "test:mysql:sale-browser": "node ../ops/tests/run-sale-browser.cjs"
   },
   "dependencies": {
     "archiver": "5.3.2",

@@ -65,7 +65,9 @@ export function splitSql(source: string): string[] {
   if (statement.trim()) result.push(statement.trim());
   return result;
 }
-export function migrationSource(name: '001-initial-schema.sql' | '002-source-compatibility.sql') {
+export function migrationSource(
+  name: '001-initial-schema.sql' | '002-source-compatibility.sql' | '003-sale-proposals.sql',
+) {
   const file = path.resolve(__dirname, '../../../docs/database/mysql', name);
   const text = fs.readFileSync(file, 'utf8');
   return {
@@ -74,6 +76,27 @@ export function migrationSource(name: '001-initial-schema.sql' | '002-source-com
     sha256: createHash('sha256').update(text).digest('hex'),
     statements: splitSql(text),
   };
+}
+
+/** Explicit additive upgrade; each DDL statement is restartable after inspection. */
+export async function upgradeSaleSchema(unit: SqlUnit) {
+  const source = migrationSource('003-sale-proposals.sql');
+  const key = 'codex:mysql:schema:003';
+  const found = await unit.one('SELECT payload FROM seed_markers WHERE marker_key=?', [key]);
+  if (found) {
+    const saved = readJson<any>(found.payload, {});
+    if (saved.sha256 !== source.sha256) throw new Error('Sale migration checksum differs');
+    if (saved.status === 'complete') return;
+  }
+  await unit.execute(
+    'INSERT INTO seed_markers(marker_key,payload) VALUES (?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload)',
+    [key, json({ sha256: source.sha256, status: 'started' })],
+  );
+  for (const statement of source.statements) await unit.connection.query(statement);
+  await unit.execute(
+    'INSERT INTO seed_markers(marker_key,payload,completed_at) VALUES (?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE payload=VALUES(payload),completed_at=VALUES(completed_at)',
+    [key, json({ sha256: source.sha256, status: 'complete' })],
+  );
 }
 export async function schemaFacts(unit: SqlUnit) {
   const counts = await unit.one<{
