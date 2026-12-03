@@ -51,12 +51,12 @@ function apiUrl(file?: string) {
 function driveHeaders(id: string, key?: string): Record<string, string> {
   return key ? { 'X-Goog-Drive-Resource-Keys': `${id}/${key}` } : {};
 }
-async function fetchDrive(url: URL, headers: Record<string, string> = {}) {
+async function fetchDrive(url: URL, headers: Record<string, string> = {}, timeoutMs = 20_000) {
   try {
     const response = await fetch(url, {
       headers,
       redirect: 'error',
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       const detail = (await response.json().catch(() => null)) as {
@@ -87,7 +87,7 @@ export async function driveMetadata(id: string, resourceKey?: string) {
   const url = apiUrl(id);
   url.searchParams.set(
     'fields',
-    'id,name,mimeType,version,md5Checksum,size,resourceKey,trashed,imageMediaMetadata,capabilities(canDownload)',
+    'id,name,mimeType,version,md5Checksum,size,resourceKey,trashed,imageMediaMetadata,thumbnailLink,capabilities(canDownload)',
   );
   return (await fetchDrive(url, driveHeaders(id, resourceKey))).json() as Promise<{
     id: string;
@@ -99,6 +99,7 @@ export async function driveMetadata(id: string, resourceKey?: string) {
     resourceKey?: string;
     trashed?: boolean;
     imageMediaMetadata?: { width?: number; height?: number };
+    thumbnailLink?: string;
     capabilities?: { canDownload?: boolean };
   }>;
 }
@@ -173,26 +174,20 @@ export async function listDriveFolders(input: unknown) {
   }
   return { folders, images, skipped };
 }
-// No remote URL is accepted here: only an ID captured by the server's folder sync.
-export async function readDriveImage(image: DriveImage, thumbnail: boolean) {
-  const meta = await driveMetadata(image.id, image.resourceKey);
+function driveThumbnailUrl(raw: string) {
+  const url = new URL(raw);
   if (
-    meta.trashed ||
-    meta.mimeType !== image.mimeType ||
-    !meta.version ||
-    (image.checksum ? meta.md5Checksum !== image.checksum : meta.version !== image.version)
-  )
-    throw new WorkflowProblem(
-      409,
-      'Ảnh nguồn đã thay đổi. Studio cần cập nhật hoặc giao phiên bản mới.',
-    );
-  if (meta.capabilities?.canDownload === false)
-    throw new WorkflowProblem(409, 'Drive không cho phép tải ảnh này.');
-  const maximum = 40 * 1024 * 1024;
-  if (Number(meta.size) > maximum) throw new WorkflowProblem(413, 'Ảnh vượt giới hạn 40 MB.');
-  const url = apiUrl(image.id);
-  url.searchParams.set('alt', 'media');
-  const response = await fetchDrive(url, driveHeaders(image.id, image.resourceKey));
+    url.protocol !== 'https:' ||
+    !/^[a-z0-9-]+\.(googleusercontent\.com|ggpht\.com)$/i.test(url.hostname)
+  ) {
+    throw new WorkflowProblem(503, 'Không đọc được ảnh thu nhỏ từ Google Drive.');
+  }
+  if (/=s\d+$/.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/=s\d+$/, '=s640');
+  }
+  return url;
+}
+async function readResponseBytes(response: globalThis.Response, maximum: number) {
   const reader = response.body?.getReader();
   if (!reader) throw new WorkflowProblem(503, 'Không đọc được nội dung ảnh.');
   const chunks: Buffer[] = [];
@@ -211,27 +206,51 @@ export async function readDriveImage(image: DriveImage, thumbnail: boolean) {
   } finally {
     await reader.cancel().catch(() => {});
   }
-  const bytes = Buffer.concat(chunks);
+  return Buffer.concat(chunks);
+}
+// No remote URL is accepted here: only an ID captured by the server's folder sync.
+export async function readDriveImage(image: DriveImage, thumbnail: boolean) {
+  const meta = await driveMetadata(image.id, image.resourceKey);
+  if (
+    meta.trashed ||
+    meta.mimeType !== image.mimeType ||
+    !meta.version ||
+    (image.checksum ? meta.md5Checksum !== image.checksum : meta.version !== image.version)
+  )
+    throw new WorkflowProblem(
+      409,
+      'Ảnh nguồn đã thay đổi. Studio cần cập nhật hoặc giao phiên bản mới.',
+    );
+  if (meta.capabilities?.canDownload === false)
+    throw new WorkflowProblem(409, 'Drive không cho phép tải ảnh này.');
+  const maximum = 40 * 1024 * 1024;
+  if (Number(meta.size) > maximum) throw new WorkflowProblem(413, 'Ảnh vượt giới hạn 40 MB.');
+  if (thumbnail && meta.thumbnailLink) {
+    const thumbResponse = await fetchDrive(driveThumbnailUrl(meta.thumbnailLink), {}, 20_000);
+    const thumbBytes = await readResponseBytes(thumbResponse, maximum);
+    const thumbType =
+      thumbResponse.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || '';
+    if (!imageTypes.includes(thumbType))
+      throw new WorkflowProblem(409, 'Ảnh thu nhỏ Drive không hợp lệ.');
+    return { bytes: thumbBytes, type: thumbType };
+  }
+  const url = apiUrl(image.id);
+  url.searchParams.set('alt', 'media');
+  // Camera JPEGs can take longer than metadata/list requests on Drive, especially over a shared connection.
+  const response = await fetchDrive(url, driveHeaders(image.id, image.resourceKey), 90_000);
+  const bytes = await readResponseBytes(response, maximum);
   if (image.checksum && createHash('md5').update(bytes).digest('hex') !== image.checksum)
     throw new WorkflowProblem(
       409,
       'Ảnh nguồn thay đổi trong lúc tải. Thử lại sau khi studio cập nhật.',
     );
+  if (thumbnail) return { bytes, type: image.mimeType };
   const sharp = (await import('sharp')).default;
   try {
     const decoded = sharp(bytes, { limitInputPixels: 60_000_000, animated: false });
     const metadata = await decoded.metadata();
     if (!['jpeg', 'png', 'webp'].includes(metadata.format || '') || (metadata.pages || 1) > 1)
       throw new Error();
-    if (thumbnail)
-      return {
-        bytes: await decoded
-          .rotate()
-          .resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: 80 })
-          .toBuffer(),
-        type: 'image/webp',
-      };
     return { bytes, type: image.mimeType };
   } catch {
     throw new WorkflowProblem(409, 'Ảnh Drive không hợp lệ hoặc vượt giới hạn 60 megapixel.');

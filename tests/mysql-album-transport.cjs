@@ -12,10 +12,10 @@ test('SQL album Drive transport accepts only validated folder IDs and frozen ima
   const image={id:'photo123456789',resourceKey:'key123456789',name:'original.jpg',mimeType:'image/jpeg',version:'1',checksum:crypto.createHash('md5').update(bytes).digest('hex'),size:bytes.length,width:2,height:2,folderId:'folder123456789'};
   const oldFetch=global.fetch,oldKey=process.env.GOOGLE_DRIVE_API_KEY;process.env.GOOGLE_DRIVE_API_KEY='isolated-test-only';
   let changed=false,forbidden=false,corrupt=false;const requests=[];
-  global.fetch=async(url,options)=>{requests.push({url:String(url),options});const parsed=new URL(url);return parsed.searchParams.get('alt')==='media' ? new Response(corrupt ? Buffer.from('corrupt') : bytes) : Response.json({id:image.id,name:image.name,mimeType:image.mimeType,version:'1',md5Checksum:changed ? 'different' : image.checksum,size:String(bytes.length),capabilities:{canDownload:!forbidden}});};
+  global.fetch=async(url,options)=>{requests.push({url:String(url),options});const parsed=new URL(url);if(parsed.hostname==='lh3.googleusercontent.com')return new Response(bytes,{headers:{'Content-Type':'image/jpeg'}});return parsed.searchParams.get('alt')==='media' ? new Response(corrupt ? Buffer.from('corrupt') : bytes) : Response.json({id:image.id,name:image.name,mimeType:image.mimeType,version:'1',md5Checksum:changed ? 'different' : image.checksum,size:String(bytes.length),thumbnailLink:'https://lh3.googleusercontent.com/drive-storage/mock=s220',capabilities:{canDownload:!forbidden}});};
   try{
     const found=await transport.readDriveImage(image,false);assert.equal(found.type,'image/jpeg');assert.deepEqual(found.bytes,bytes);assert.equal(requests.length,2);assert.equal(requests[0].options.redirect,'error');assert.equal(requests[0].options.headers['X-Goog-Drive-Resource-Keys'],image.id+'/'+image.resourceKey);
-    const thumb=await transport.readDriveImage(image,true);assert.equal(thumb.type,'image/webp');
+    const thumb=await transport.readDriveImage(image,true);assert.equal(thumb.type,'image/jpeg');assert.equal(requests[3].url,'https://lh3.googleusercontent.com/drive-storage/mock=s640');
     changed=true;await assert.rejects(transport.readDriveImage(image,false),e=>e.status===409);changed=false;
     forbidden=true;await assert.rejects(transport.readDriveImage(image,false),e=>e.status===409);forbidden=false;
     corrupt=true;await assert.rejects(transport.readDriveImage(image,false),e=>e.status===409);

@@ -63,6 +63,7 @@ test('Drive albums: public selection, isolation, snapshots and workflow regressi
     md5Checksum: md5,
     size: String(bytes.length),
     imageMediaMetadata: { width: 96, height: 64 },
+    thumbnailLink: `https://lh3.googleusercontent.com/drive-storage/${id}=s220`,
   });
   files.set('original_photo_001', file('original_photo_001', 'IMG_001.jpg'));
   files.set('original_photo_002', file('original_photo_002', 'IMG_002.jpg'));
@@ -80,6 +81,10 @@ test('Drive albums: public selection, isolation, snapshots and workflow regressi
   const actualFetch = global.fetch;
   global.fetch = async (input, init) => {
     const url = new URL(input);
+    if (url.hostname === 'lh3.googleusercontent.com') {
+      assert.match(url.pathname, /=s640$/);
+      return new Response(bytes, { headers: { 'Content-Type': 'image/jpeg' } });
+    }
     if (url.hostname !== 'www.googleapis.com') return actualFetch(input, init);
     assert.equal(url.searchParams.get('key'), 'fixture-only-key');
     if (timeout) throw new Error('fixture timeout');
@@ -389,7 +394,7 @@ test('Drive albums: public selection, isolation, snapshots and workflow regressi
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.equal(
       (await sharp(Buffer.from(await response.arrayBuffer())).metadata()).format,
-      'webp',
+      'jpeg',
     );
     downloadMismatch = true;
     assert.equal(
