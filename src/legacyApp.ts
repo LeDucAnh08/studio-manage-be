@@ -27,7 +27,24 @@ import photographerPortfolioRoutes from './routes/photographerPortfolio';
 import paymentRoutes from './routes/payments';
 import conceptRoutes from './routes/concepts';
 import conceptOrderRoutes, { publicConceptAlbums } from './routes/conceptOrders';
+import printCatalogRoutes from './routes/printCatalog';
+import printOrderRoutes from './routes/printOrders';
 import { expireConceptOrders } from './services/conceptBooking';
+import { expirePrintOrders } from './services/printOrders';
+import { ensureDefaultPrintCatalog } from './services/printCatalog';
+import { printCatalogMediaDirectory } from './services/printStorage';
+import PrintMaterial from './models/PrintMaterial';
+import PrintSize from './models/PrintSize';
+import PrintFrame from './models/PrintFrame';
+import PrintGlass from './models/PrintGlass';
+import PrintProduct from './models/PrintProduct';
+import PrintUploadFile from './models/PrintUploadFile';
+import PrintGiftEntitlement from './models/PrintGiftEntitlement';
+import PrintOrder from './models/PrintOrder';
+import PrintOrderItem from './models/PrintOrderItem';
+import PrintOrderStatusHistory from './models/PrintOrderStatusHistory';
+import PrintPayment from './models/PrintPayment';
+import ShippingInformation from './models/ShippingInformation';
 import Concept from './models/Concept';
 import ConceptDetail from './models/ConceptDetail';
 import PhotographerProfile from './models/PhotographerProfile';
@@ -82,6 +99,15 @@ app.use(
     immutable: true,
   }),
 );
+app.use(
+  '/api/media/print-catalog',
+  express.static(printCatalogMediaDirectory(), {
+    dotfiles: 'deny',
+    index: false,
+    maxAge: '1y',
+    immutable: true,
+  }),
+);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/account-requests', accountRequestRoutes);
@@ -108,6 +134,8 @@ app.use('/api/feedbacks', feedbackRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/background-jobs', backgroundJobsRoutes);
+app.use('/api/print-catalog', printCatalogRoutes);
+app.use('/api/print-orders', printOrderRoutes);
 
 app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 
@@ -136,14 +164,30 @@ connectDB().then(async () => {
     ConceptOrder,
     ConceptAlbum,
     ConceptPhoto,
+    PrintMaterial,
+    PrintSize,
+    PrintFrame,
+    PrintGlass,
+    PrintProduct,
+    PrintUploadFile,
+    PrintGiftEntitlement,
+    PrintOrder,
+    PrintOrderItem,
+    PrintOrderStatusHistory,
+    PrintPayment,
+    ShippingInformation,
   ])
     await model.init();
+  await ensureDefaultPrintCatalog().catch((e) =>
+    console.error('[Print catalog init]', (e as Error).message),
+  );
   let expiring = false;
   const tick = async () => {
     if (expiring) return;
     expiring = true;
     try {
       await expireConceptOrders();
+      await expirePrintOrders();
     } catch (e) {
       console.error('[Concept expiry]', (e as Error).message);
     } finally {

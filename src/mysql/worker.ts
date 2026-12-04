@@ -15,6 +15,7 @@ import { expireConceptOrdersSql } from './conceptOrders';
 import { expireRentalOrdersSql } from './rentals';
 import { expireYearbookBookings } from './yearbook';
 import { cleanupSqlDeliveryPhotos } from './deliveries';
+import { expireSqlPrintOrders } from './printOrders';
 
 export async function sqlMaintenance() {
   await assertSqlRuntime();
@@ -22,6 +23,7 @@ export async function sqlMaintenance() {
   await expireYearbookBookings(new Date());
   await expireConceptOrdersSql();
   await expireRentalOrdersSql();
+  await expireSqlPrintOrders();
   await cleanupSqlDeliveryPhotos();
 }
 export async function processSqlAlbumJob(job: Job, token?: string) {

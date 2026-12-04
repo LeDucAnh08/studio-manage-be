@@ -17,6 +17,8 @@ export interface ITransaction extends Document {
   rentalPayment?: Types.ObjectId;
   conceptOrder?: Types.ObjectId;
   conceptPayment?: Types.ObjectId;
+  printOrder?: Types.ObjectId;
+  printPayment?: Types.ObjectId;
 }
 
 const transactionSchema = new Schema<ITransaction>(
@@ -37,6 +39,8 @@ const transactionSchema = new Schema<ITransaction>(
     conceptPayment: Schema.Types.ObjectId,
     rentalOrder: { type: Schema.Types.ObjectId, ref: 'RentalOrder', index: true },
     rentalPayment: { type: Schema.Types.ObjectId },
+    printOrder: { type: Schema.Types.ObjectId, ref: 'PrintOrder', index: true },
+    printPayment: { type: Schema.Types.ObjectId },
   },
   { timestamps: true },
 );
@@ -47,5 +51,6 @@ transactionSchema.index({ type: 1 });
 transactionSchema.index({ createdBy: 1, date: 1 });
 transactionSchema.index({ workflowBooking: 1, workflowPayment: 1 }, { unique: true, sparse: true });
 transactionSchema.index({ rentalOrder: 1, rentalPayment: 1 }, { unique: true, sparse: true });
+transactionSchema.index({ printOrder: 1, printPayment: 1 }, { unique: true, sparse: true });
 
 export default mongoose.model<ITransaction>('Transaction', transactionSchema);

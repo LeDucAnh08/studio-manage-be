@@ -16,6 +16,7 @@ import { protect } from '../middleware/auth';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { sendResponse } from '../utils/response';
 import { WorkflowProblem, withResourceTransaction } from '../services/workflowTransactions';
+import { parsePrintGift } from '../services/printGiftConfig';
 import {
   admin,
   availablePhotographers,
@@ -248,6 +249,10 @@ router.post(
           active: b.active === true,
         };
         if (b.imageUrl !== undefined) data.imageUrl = b.imageUrl ? conceptImageUrl(b.imageUrl) : '';
+        if (b.printGift !== undefined) {
+          const parsedGift = parsePrintGift(b.printGift);
+          if (parsedGift) data.printGift = parsedGift;
+        }
         if (b.introduction !== undefined) data.introduction = text(b.introduction, 1000, false);
         if (b.studioSupport !== undefined) {
           if (!Array.isArray(b.studioSupport) || b.studioSupport.length > 4)

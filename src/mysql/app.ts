@@ -19,6 +19,9 @@ import { paymentRoutes } from './sepay';
 import { backgroundRoutes, queuedAlbumRoutes } from './jobs';
 import { sqlError } from './http';
 import { packageMediaDirectory } from '../services/packageMedia';
+import { printCatalogMediaDirectory } from '../services/printStorage';
+import { sqlPrintCatalogRoutes } from './printCatalog';
+import { sqlPrintOrderRoutes } from './printOrders';
 
 export function createSqlApp() {
   const app = express();
@@ -70,6 +73,15 @@ export function createSqlApp() {
       immutable: true,
     }),
   );
+  app.use(
+    '/api/media/print-catalog',
+    express.static(printCatalogMediaDirectory(), {
+      dotfiles: 'deny',
+      index: false,
+      maxAge: '1y',
+      immutable: true,
+    }),
+  );
   const accounts = accountsRoutes(),
     catalog = catalogRoutes(),
     yearbook = yearbookRoutes(),
@@ -114,6 +126,8 @@ export function createSqlApp() {
   app.use('/api/reports', analytics.reports);
   app.use('/api/feedbacks', feedbackRoutes());
   app.use('/api/background-jobs', backgroundRoutes());
+  app.use('/api/print-catalog', sqlPrintCatalogRoutes());
+  app.use('/api/print-orders', sqlPrintOrderRoutes());
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.use(sqlError);
   return app;

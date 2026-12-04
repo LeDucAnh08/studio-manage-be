@@ -4,7 +4,9 @@ import Booking from '../models/Booking';
 import BookingWorkflow from '../models/BookingWorkflow';
 import RentalOrder from '../models/RentalOrder';
 import ConceptOrder from '../models/ConceptOrder';
+import PrintPayment from '../models/PrintPayment';
 import { paymentDto } from './conceptBooking';
+import { printPaymentDto } from './printPayments';
 import SePayReceipt from '../models/SePayReceipt';
 import { depositPaymentDto, sandboxUiEnabled, sepayConfig } from './depositPayment';
 import { rentalDepositReference, rentalPaymentDto } from './rentalCheckout';
@@ -19,7 +21,7 @@ export async function simulateSandboxDeposit(
   if (!sandboxUiEnabled()) throw new WorkflowProblem(404, 'Không có chức năng này.');
   if (
     typeof reference !== 'string' ||
-    !/^(?:RENT|RENB|YUME|CONC)[A-F0-9]{16}$/.test(reference) ||
+    !/^(?:RENT|RENB|YUME|CONC|PRIN)[A-F0-9]{16}$/.test(reference) ||
     typeof key !== 'string' ||
     !/^[a-zA-Z0-9_-]{8,128}$/.test(key)
   )
@@ -28,7 +30,17 @@ export async function simulateSandboxDeposit(
   const staff = actor.roles.some((role) => [0, 1].includes(role));
   let payment;
   let createdAt: Date | undefined;
-  if (reference.startsWith('CONC')) {
+  if (reference.startsWith('PRIN')) {
+    const row = await PrintPayment.findOne({
+      reference,
+      kind: 'payment',
+      ...(!staff ? { client: actor._id } : {}),
+    }).lean();
+    if (row) {
+      payment = printPaymentDto(row);
+      createdAt = new Date(row.createdAt);
+    }
+  } else if (reference.startsWith('CONC')) {
     const order = await ConceptOrder.findOne({
       'paymentRequests.reference': reference,
       ...(!staff ? { client: actor._id } : {}),

@@ -19,6 +19,8 @@ const schema = new Schema(
     conceptPayment: Schema.Types.ObjectId,
     rentalOrder: { type: Schema.Types.ObjectId, ref: 'RentalOrder' },
     rentalPayment: Schema.Types.ObjectId,
+    printOrder: { type: Schema.Types.ObjectId, ref: 'PrintOrder', index: true },
+    printPayment: { type: Schema.Types.ObjectId, ref: 'PrintPayment' },
     resolvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     resolutionNote: String,
     resolvedAt: Date,

@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
+import { printGiftSchema, type PrintGiftConfig } from './printGiftSchema';
 
 export interface IPackage extends Document {
   name: string;
@@ -14,6 +15,7 @@ export interface IPackage extends Document {
   description?: string;
   isPopular?: boolean;
   detailsVersion?: number;
+  printGift?: PrintGiftConfig;
 }
 
 const packageSchema = new Schema<IPackage>(
@@ -37,6 +39,7 @@ const packageSchema = new Schema<IPackage>(
     description: { type: String, trim: true },
     isPopular: { type: Boolean, default: false },
     detailsVersion: { type: Number, default: 0 },
+    printGift: { type: printGiftSchema, default: undefined },
   },
   { timestamps: true },
 );

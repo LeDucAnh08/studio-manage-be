@@ -1,4 +1,5 @@
 import { Schema, model } from 'mongoose';
+import { printGiftSchema } from './printGiftSchema';
 
 // Deliberately separate from Class (school/class) and operational Schedule.
 const eventSchema = new Schema({
@@ -18,6 +19,7 @@ const packageSnapshotSchema = new Schema(
     deliveryDays: { type: Number },
     studentsPerCrew: { type: Number },
     description: { type: String },
+    printGift: { type: printGiftSchema, default: undefined },
   },
   { _id: false },
 );

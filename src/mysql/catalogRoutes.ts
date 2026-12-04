@@ -11,6 +11,8 @@ import {
 import { sqlProtect, lockActor } from './accounts';
 import { actor, handle, roles } from './http';
 import { sendResponse } from '../utils/response';
+import { parsePrintGift } from '../services/printGiftConfig';
+import { WorkflowProblem } from '../services/workflowTransactions';
 import { readCostumeInput, type CostumeInventoryInput } from '../utils/costumeInput';
 import { claimCommand, commandKey, digest } from './commands';
 import {
@@ -271,6 +273,7 @@ export function catalogRoutes() {
           hours = integer(body.depositHoldHours ?? 24, 'Thời gian giữ', 1, 168);
         if (
           body.duration !== undefined &&
+          body.duration !== null &&
           !['full_day', 'half_day', 'two_thirds_day'].includes(body.duration)
         )
           throw new SqlProblem(400, 'Thời lượng gói không hợp lệ.');
@@ -281,20 +284,43 @@ export function catalogRoutes() {
           price_per_member: price,
           deposit_percent: deposit,
           deposit_hold_hours: hours,
-          duration: body.duration,
-          crew_ratio: body.crewRatio === undefined ? undefined : text(body.crewRatio, 255, false),
+          duration: body.duration ?? null,
+          crew_ratio:
+            body.crewRatio === undefined || body.crewRatio === null
+              ? null
+              : text(body.crewRatio, 255, false),
           editing_scope: body.editingScope,
           delivery_days:
-            body.deliveryDays === undefined
-              ? undefined
+            body.deliveryDays === undefined || body.deliveryDays === null
+              ? null
               : integer(body.deliveryDays, 'Ngày bàn giao', 0, 365),
           students_per_crew:
-            body.studentsPerCrew === undefined
-              ? undefined
+            body.studentsPerCrew === undefined || body.studentsPerCrew === null
+              ? null
               : integer(body.studentsPerCrew, 'Số học sinh/ekip', 1, 1000),
           description:
-            body.description === undefined ? undefined : text(body.description, 4000, false),
+            body.description === undefined || body.description === null
+              ? null
+              : text(body.description, 4000, false),
           is_popular: body.isPopular === undefined ? undefined : body.isPopular === true,
+          ...(req.body.printGift !== undefined
+            ? {
+                print_gift:
+                  req.body.printGift === null
+                    ? null
+                    : json(
+                        (() => {
+                          try {
+                            return parsePrintGift(req.body.printGift);
+                          } catch (error) {
+                            if (error instanceof WorkflowProblem)
+                              throw new SqlProblem(error.status, error.message);
+                            throw error;
+                          }
+                        })(),
+                      ),
+              }
+            : {}),
           updated_at: new Date(),
         };
         const target =
@@ -329,8 +355,13 @@ export function catalogRoutes() {
       await transaction(async (unit) => {
         await lockActor(unit, actor(req), [0, 1]);
         const id = await unit.resolve('yearbook_packages', req.params.id, ['packages']);
-        if (await unit.one('SELECT order_id FROM yearbook_orders WHERE package_id=? LIMIT 1', [id]))
-          throw new SqlProblem(409, 'Gói đã có đơn; không thể xóa.');
+        if (
+          (await unit.one('SELECT order_id FROM yearbook_orders WHERE package_id=? LIMIT 1', [
+            id,
+          ])) ||
+          (await unit.one('SELECT id FROM schedules WHERE yearbook_package_id=? LIMIT 1', [id]))
+        )
+          throw new SqlProblem(409, 'Gói đã có đơn hoặc lịch chụp; không thể xóa.');
         await unit.execute('DELETE FROM yearbook_package_costume_types WHERE package_id=?', [id]);
         await unit.execute('DELETE FROM yearbook_packages WHERE id=?', [id]);
       }, true);
@@ -506,6 +537,14 @@ function validateConceptContent(body: Record<string, any>, content: Record<strin
         caption: text(image?.caption, 200, false),
       })),
     };
+  }
+  if (body.printGift !== undefined) {
+    try {
+      content.printGift = parsePrintGift(body.printGift);
+    } catch (error) {
+      if (error instanceof WorkflowProblem) throw new SqlProblem(error.status, error.message);
+      throw error;
+    }
   }
   return content;
 }

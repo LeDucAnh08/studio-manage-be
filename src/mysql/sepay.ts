@@ -31,6 +31,7 @@ import {
   DAY,
 } from './rentalStore';
 import { confirmYearbookOrder } from './yearbookResources';
+import { applySqlPrintReceipt } from './printOrders';
 import { sqlProtect, lockActor } from './accounts';
 import { actor, handle, roles, type SqlActor } from './http';
 import { text } from './catalog';
@@ -108,7 +109,9 @@ export function parseSePayPayload(input: unknown) {
 type BankData = ReturnType<typeof parseSePayPayload>;
 const referenceFrom = (content: string, code?: string) => {
   const matches = [
-    ...new Set(content.toUpperCase().match(/\b(?:YUME|RENT|RENB|CONC)[A-F0-9]{16}\b/g) || []),
+    ...new Set(
+      content.toUpperCase().match(/\b(?:YUME|RENT|RENB|CONC|PRIN)[A-F0-9]{16}\b/g) || [],
+    ),
   ];
   return matches.length === 1 && (!code || code.toUpperCase() === matches[0]) ? matches[0] : null;
 };
@@ -268,6 +271,10 @@ async function applyReceipt(unit: SqlUnit, receipt: any) {
   }
   if (receipt.has_conflict || !reference) {
     await markReview(unit, receipt, 'Mã thanh toán không khớp hoặc dữ liệu đang có xung đột.');
+    return;
+  }
+  if (reference.startsWith('PRIN')) {
+    await applySqlPrintReceipt(unit, receipt, reference);
     return;
   }
   const request = await receiptOrder(unit, reference);

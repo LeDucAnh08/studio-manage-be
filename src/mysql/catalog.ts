@@ -149,6 +149,7 @@ export async function packageDto(unit: SqlUnit, row: Record<string, any>, detail
       })),
     ),
     detailsVersion: row.details_version,
+    printGift: readJson(row.print_gift, undefined),
     ...(details ? { details: readJson(row.details, undefined) } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,

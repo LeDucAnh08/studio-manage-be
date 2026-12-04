@@ -8,6 +8,7 @@ import { normalizeBankGateway, sepayConfig } from './depositPayment';
 import { WorkflowProblem, withResourceTransaction } from './workflowTransactions';
 import { applyRentalReceipt } from './rentalCheckout';
 import { applyConceptReceipt } from './conceptPayments';
+import { applyPrintReceipt } from './printPayments';
 import ConceptOrder from '../models/ConceptOrder';
 
 export function authenticateSePay(body: Buffer, signature: unknown, timestamp: unknown) {
@@ -78,7 +79,9 @@ export function parseSePayPayload(input: unknown) {
 
 const referenceFrom = (content: string, code?: string) => {
   const matches = [
-    ...new Set(content.toUpperCase().match(/\b(?:YUME|RENT|RENB|CONC)[A-F0-9]{16}\b/g) ?? []),
+    ...new Set(
+      content.toUpperCase().match(/\b(?:YUME|RENT|RENB|CONC|PRIN)[A-F0-9]{16}\b/g) ?? [],
+    ),
   ];
   if (matches.length !== 1 || (code && code.toUpperCase() !== matches[0])) return null;
   return matches[0];
@@ -94,6 +97,10 @@ export async function processSePayReceipt(receiptId: string | Types.ObjectId) {
       const reference = referenceFrom(receipt.content);
       if (reference?.startsWith('CONC')) {
         await applyConceptReceipt(receipt, session, config);
+        return;
+      }
+      if (reference?.startsWith('PRIN')) {
+        await applyPrintReceipt(receipt, session, config);
         return;
       }
       if (

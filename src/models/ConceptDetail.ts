@@ -1,4 +1,5 @@
 import { Schema, model } from 'mongoose';
+import { printGiftSchema } from './printGiftSchema';
 
 const schema = new Schema(
   {
@@ -44,6 +45,7 @@ const schema = new Schema(
     costumeCount: { type: Number, default: 0, min: 0, max: 100 },
     active: { type: Boolean, default: true },
     version: { type: Number, default: 0 },
+    printGift: { type: printGiftSchema, default: undefined },
   },
   { timestamps: true, collection: 'concept_details' },
 );

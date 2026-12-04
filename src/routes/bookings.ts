@@ -343,6 +343,7 @@ router.post(
         deliveryDays: selected.deliveryDays,
         studentsPerCrew: selected.studentsPerCrew,
         description: selected.description,
+        ...(selected.printGift ? { printGift: selected.printGift } : {}),
       },
       members,
       students,
