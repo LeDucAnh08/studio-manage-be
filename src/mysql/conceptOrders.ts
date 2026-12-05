@@ -1,6 +1,14 @@
 import { isOperator, saleConceptActions } from './salePolicy';
 import { Router } from 'express';
-import { readSql, transaction, SqlProblem, integer, json, type SqlUnit } from './database';
+import {
+  readSql,
+  readJson,
+  transaction,
+  SqlProblem,
+  integer,
+  json,
+  type SqlUnit,
+} from './database';
 import { actor, handle, roles, type SqlActor } from './http';
 import { sqlProtect, lockActor } from './accounts';
 import { advanceVersion, claimCommand, commandKey, digest } from './commands';
@@ -110,6 +118,7 @@ export async function checkoutConceptSql(
         expiresAt = new Date(+now + 15 * 60000),
         snapshot = {
           ...pkg,
+          printGift: readJson<Record<string, any>>(row.content, {}).printGift ?? { enabled: false },
           conceptName: row.name,
           deposit: Math.ceil((pkg.price * 30) / 100),
           policyVersion: 1,

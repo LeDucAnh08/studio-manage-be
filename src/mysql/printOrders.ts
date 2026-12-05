@@ -18,13 +18,15 @@ import { sendResponse } from '../utils/response';
 import { deliveryFile, readDriveImage, type DriveImage } from './albumTransport';
 import { paymentProviderConfig } from './payments';
 import { loadSqlPrintCatalogLookup } from './printCatalog';
+import { yearbookQuote } from './yearbookStore';
 import { calculatePrintQuote, type QuoteItemInput } from '../services/printPricing';
-import {
-  PRINT_STATUS_LABELS,
-  PRINT_STATUS_TRANSITIONS,
-} from '../services/printOrders';
+import { PRINT_STATUS_LABELS, PRINT_STATUS_TRANSITIONS } from '../services/printOrders';
 import { PRINT_PAYMENT_HOLD_MS } from '../services/printPayments';
-import { removePrintFiles, sendPrintStoredFile, storePrintImageBuffer } from '../services/printStorage';
+import {
+  removePrintFiles,
+  sendPrintStoredFile,
+  storePrintImageBuffer,
+} from '../services/printStorage';
 import { WorkflowProblem } from '../services/workflowTransactions';
 
 const upload = multer({
@@ -162,20 +164,17 @@ async function getSqlAlbumPrintContext(
     packageId = String(yb.package_id);
     const snap = readJson<Record<string, any>>(yb.package_snapshot, {});
     packageName = snap.name || 'Gói kỷ yếu';
-    const pkgRow = await unit.one('SELECT * FROM yearbook_packages WHERE id=?', [yb.package_id]);
-    printGift = snap.printGift || (pkgRow ? readJson(pkgRow.print_gift, undefined) : undefined);
+    printGift = snap.printGift;
 
-    const quote = await unit.one(
-      'SELECT total_required FROM quotes WHERE order_id=? ORDER BY version DESC LIMIT 1',
-      [orderId],
-    );
+    const { current: quote } = await yearbookQuote(unit, orderId);
     const payRow = await unit.one<{ net: string }>(
       "SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount ELSE amount END),0) AS net FROM payments WHERE order_id=?",
       [orderId],
     );
     const paidInFull =
-      quote && integer(quote.total_required) > 0 && integer(payRow?.net || 0) >= integer(quote.total_required);
-    const selectionDone = !album || !['draft', 'selecting', 'awaiting_extra'].includes(album.status);
+      quote && integer(quote.total) > 0 && integer(payRow?.net || 0) >= integer(quote.total);
+    const selectionDone =
+      !album || !['draft', 'selecting', 'awaiting_extra'].includes(album.status);
     const openRevision = await unit.one(
       "SELECT id FROM revision_requests WHERE order_id=? AND status IN ('requested','quoted','paid','processing') LIMIT 1",
       [orderId],
@@ -192,9 +191,7 @@ async function getSqlAlbumPrintContext(
     packageId = String(co.concept_id);
     const snap = readJson<Record<string, any>>(co.snapshot, {});
     packageName = snap.name || 'Gói concept';
-    const conceptRow = await unit.one('SELECT * FROM concepts WHERE id=?', [co.concept_id]);
-    const conceptContent = conceptRow ? readJson<Record<string, any>>(conceptRow.content, {}) : {};
-    printGift = snap.printGift || conceptContent.printGift;
+    printGift = snap.printGift;
 
     const balancePaid = await unit.one(
       "SELECT id FROM payment_requests WHERE order_id=? AND kind='balance' AND status='paid' LIMIT 1",
@@ -209,7 +206,11 @@ async function getSqlAlbumPrintContext(
     if (!balancePaid || pendingPay) blockReason = 'Cần thanh toán đầy đủ trước khi chọn ảnh in.';
     else if (!album || ['draft', 'selecting', 'awaiting_extra'].includes(album.status))
       blockReason = 'Cần hoàn tất chọn ảnh trong album trước khi in.';
-    else if (album.status !== 'completed' || version <= 0 || !['shot', 'completed'].includes(co.status))
+    else if (
+      album.status !== 'completed' ||
+      version <= 0 ||
+      !['shot', 'completed'].includes(co.status)
+    )
       blockReason = 'Chỉ được chọn ảnh in sau khi hoàn tất feedback và nghiệm thu ảnh final.';
   }
 
@@ -291,7 +292,13 @@ async function getSqlAlbumPrintContext(
     [sourceType, orderId],
   );
 
-  if (eligible && !entitlement && writeEntitlement && printGift?.enabled && Number(printGift.quantity) > 0) {
+  if (
+    eligible &&
+    !entitlement &&
+    writeEntitlement &&
+    printGift?.enabled &&
+    Number(printGift.quantity) > 0
+  ) {
     const now = new Date();
     const expiresAt = printGift.validDays
       ? new Date(+(completedAt || now) + Number(printGift.validDays) * 86_400_000)
@@ -323,7 +330,11 @@ async function getSqlAlbumPrintContext(
   const normalizedEntitlement = entitlement
     ? {
         id: String(entitlement.id),
-        _id: await unit.external('print_gift_entitlements', String(entitlement.id), 'print_gift_entitlements'),
+        _id: await unit.external(
+          'print_gift_entitlements',
+          String(entitlement.id),
+          'print_gift_entitlements',
+        ),
         packageName: entitlement.package_name,
         totalQuantity: Number(entitlement.total_quantity),
         usedQuantity: Number(entitlement.used_quantity),
@@ -433,14 +444,22 @@ async function sqlPrintOrderDto(unit: SqlUnit, order: Record<string, any>, a: Sq
   const ownerMatch = String(order.client_id) === a.sqlId;
   const mappedItems = await Promise.all(
     items.map(async (item) => {
-      const extItemId = await unit.external('print_order_items', String(item.id), 'print_order_items');
+      const extItemId = await unit.external(
+        'print_order_items',
+        String(item.id),
+        'print_order_items',
+      );
       return {
         _id: extItemId,
         sourceKind: item.source_kind,
         uploadFile: item.upload_file_id ? String(item.upload_file_id) : null,
         sourcePhotoId: item.source_photo_id || undefined,
         fileName: item.file_name,
-        materialId: await unit.external('print_materials', String(item.material_id), 'print_materials'),
+        materialId: await unit.external(
+          'print_materials',
+          String(item.material_id),
+          'print_materials',
+        ),
         materialName: item.material_name,
         sizeId: await unit.external('print_sizes', String(item.size_id), 'print_sizes'),
         sizeName: item.size_name,
@@ -471,7 +490,8 @@ async function sqlPrintOrderDto(unit: SqlUnit, order: Record<string, any>, a: Sq
   );
 
   const mappedPayments = await Promise.all(payments.map((p) => sqlPrintPaymentDto(unit, p)));
-  const activePayment = mappedPayments.find((p) => p.kind === 'payment' && p.status === 'pending') || null;
+  const activePayment =
+    mappedPayments.find((p) => p.kind === 'payment' && p.status === 'pending') || null;
   const status = order.status as keyof typeof PRINT_STATUS_LABELS;
 
   return {
@@ -562,10 +582,10 @@ async function sqlPrintOrderDto(unit: SqlUnit, order: Record<string, any>, a: Sq
 }
 
 async function ensureSqlCategory(unit: SqlUnit, name: string, type: 'income' | 'expense') {
-  const found = await unit.one('SELECT id FROM finance_categories WHERE name=? AND type=? LIMIT 1', [
-    name,
-    type,
-  ]);
+  const found = await unit.one(
+    'SELECT id FROM finance_categories WHERE name=? AND type=? LIMIT 1',
+    [name, type],
+  );
   if (found) return String(found.id);
   const now = new Date();
   return unit.insert('finance_categories', {
@@ -698,10 +718,62 @@ export async function applySqlPrintReceipt(
   });
 }
 
+// Caller holds the order lock; cancellation and credit release commit together.
+async function releaseUnusedPrintGift(unit: SqlUnit, order: Record<string, any>, now: Date) {
+  const used = Number(readJson<Record<string, any>>(order.pricing, {}).freeImagesUsed || 0);
+  if (!order.entitlement_id || used <= 0) return;
+  const history = await unit.rows(
+    'SELECT old_status,new_status FROM print_order_status_history WHERE print_order_id=? ORDER BY id FOR UPDATE',
+    [order.id],
+  );
+  const production = new Set([
+    'printing',
+    'framing',
+    'packing',
+    'shipping',
+    'delivered',
+    'completed',
+  ]);
+  if (
+    production.has(order.status) ||
+    history.some((h) => production.has(h.old_status) || production.has(h.new_status))
+  )
+    return;
+  let previous = '';
+  for (const entry of history) {
+    if (entry.old_status !== previous) {
+      throw new SqlProblem(
+        409,
+        'Lịch sử đơn in không đầy đủ. Cần kiểm tra trước khi hoàn lượt ảnh tặng.',
+      );
+    }
+    previous = entry.new_status;
+  }
+  if (!history.length || previous !== order.status) {
+    throw new SqlProblem(
+      409,
+      'Lịch sử đơn in không đầy đủ. Cần kiểm tra trước khi hoàn lượt ảnh tặng.',
+    );
+  }
+  const entitlement = await unit.one(
+    'SELECT used_quantity FROM print_gift_entitlements WHERE id=? FOR UPDATE',
+    [order.entitlement_id],
+  );
+  if (!entitlement || Number(entitlement.used_quantity) < used) {
+    throw new SqlProblem(409, 'Số lượt ảnh tặng không khớp. Cần kiểm tra trước khi hoàn lượt.');
+  }
+  await unit.execute(
+    'UPDATE print_gift_entitlements SET used_quantity=used_quantity-?, updated_at=? WHERE id=?',
+    [used, now, order.entitlement_id],
+  );
+}
+
 export async function expireSqlPrintOrders() {
   const rows = await readSql((unit) =>
     unit
-      .rows("SELECT id FROM print_orders WHERE status='awaiting_payment' AND expires_at <= UTC_TIMESTAMP(3)")
+      .rows(
+        "SELECT id FROM print_orders WHERE status='awaiting_payment' AND expires_at <= UTC_TIMESTAMP(3)",
+      )
       .catch(() => []),
   );
   for (const row of rows) {
@@ -711,15 +783,8 @@ export async function expireSqlPrintOrders() {
         [row.id],
       );
       if (!order) return;
-      const pricing = readJson<Record<string, any>>(order.pricing, {});
-      const used = Number(pricing.freeImagesUsed || 0);
-      if (order.entitlement_id && used > 0) {
-        await unit.execute(
-          'UPDATE print_gift_entitlements SET used_quantity = GREATEST(0, used_quantity - ?), updated_at=UTC_TIMESTAMP(3) WHERE id=?',
-          [used, order.entitlement_id],
-        );
-      }
       const now = new Date();
+      await releaseUnusedPrintGift(unit, order, now);
       await unit.execute(
         "UPDATE print_payments SET status='void', updated_at=? WHERE print_order_id=? AND status='pending'",
         [now, order.id],
@@ -806,7 +871,9 @@ export function sqlPrintOrderRoutes() {
         const id = await unit.resolve('print_uploaded_files', req.params.fileId, [
           'print_uploaded_files',
         ]);
-        return unit.one('SELECT * FROM print_uploaded_files WHERE id=? AND deleted_at IS NULL', [id]);
+        return unit.one('SELECT * FROM print_uploaded_files WHERE id=? AND deleted_at IS NULL', [
+          id,
+        ]);
       });
       if (!file) throw new SqlProblem(404, 'Không tìm thấy ảnh.');
       if (String(file.owner_id) !== a.sqlId && !isStaff(a)) {
@@ -876,7 +943,11 @@ export function sqlPrintOrderRoutes() {
         );
         return Promise.all(
           list.map(async (row) => ({
-            _id: await unit.external('print_gift_entitlements', String(row.id), 'print_gift_entitlements'),
+            _id: await unit.external(
+              'print_gift_entitlements',
+              String(row.id),
+              'print_gift_entitlements',
+            ),
             sourceType: row.source_type,
             sourceOrderId: await unit.external(
               'orders',
@@ -948,7 +1019,8 @@ export function sqlPrintOrderRoutes() {
           const allowedMap = new Map(ctx.photos.map((p) => [p.id, p]));
           const items: QuoteItemInput[] = rawItems.map((row: any) => {
             const candidate = allowedMap.get(String(row?.sourcePhotoId || ''));
-            if (!candidate) throw new SqlProblem(400, 'Chỉ được chọn ảnh final hợp lệ trong album.');
+            if (!candidate)
+              throw new SqlProblem(400, 'Chỉ được chọn ảnh final hợp lệ trong album.');
             return {
               sourceKind: candidate.sourceKind,
               sourcePhotoId: candidate.id,
@@ -1046,7 +1118,10 @@ export function sqlPrintOrderRoutes() {
         });
       }
 
-      const storedAlbumFiles = new Map<string, { name: string; stored: Awaited<ReturnType<typeof storePrintImageBuffer>> }>();
+      const storedAlbumFiles = new Map<
+        string,
+        { name: string; stored: Awaited<ReturnType<typeof storePrintImageBuffer>> }
+      >();
       try {
         for (const [photoId, entry] of albumBuffers.entries()) {
           storedAlbumFiles.set(photoId, {
@@ -1056,7 +1131,10 @@ export function sqlPrintOrderRoutes() {
         }
       } catch (error) {
         await removePrintFiles(
-          [...storedAlbumFiles.values()].flatMap((v) => [v.stored.storageId, v.stored.thumbStorageId]),
+          [...storedAlbumFiles.values()].flatMap((v) => [
+            v.stored.storageId,
+            v.stored.thumbStorageId,
+          ]),
         );
         if (error instanceof WorkflowProblem) throw new SqlProblem(error.status, error.message);
         throw error;
@@ -1064,10 +1142,11 @@ export function sqlPrintOrderRoutes() {
 
       const detail = await transaction(async (unit) => {
         let targetClientSqlId = a.sqlId;
+        await lockActor(unit, a, [0, 1, 6, 7]);
         if (isStaff(a) && body.clientId) {
           const cid = await unit.resolve('users', entityId(body.clientId), ['users']);
           const targetUser = await unit.one(
-            'SELECT u.id FROM users u JOIN user_roles r ON r.user_id=u.id WHERE u.id=? AND r.role_id=6 AND u.is_active=1',
+            'SELECT id FROM users WHERE id=? AND role_id=6 AND is_active=1 FOR UPDATE',
             [cid],
           );
           if (!targetUser) throw new SqlProblem(400, 'Không tìm thấy tài khoản khách hàng hợp lệ.');
@@ -1194,7 +1273,10 @@ export function sqlPrintOrderRoutes() {
             'SELECT total_quantity, used_quantity FROM print_gift_entitlements WHERE id=? FOR UPDATE',
             [albumCtx.entitlement.id],
           );
-          if (!ent || Number(ent.used_quantity) + quote.freeImagesUsed > Number(ent.total_quantity)) {
+          if (
+            !ent ||
+            Number(ent.used_quantity) + quote.freeImagesUsed > Number(ent.total_quantity)
+          ) {
             throw new SqlProblem(409, 'Lượt ảnh in tặng vừa thay đổi. Vui lòng tải lại trang.');
           }
           await unit.execute(
@@ -1276,16 +1358,16 @@ export function sqlPrintOrderRoutes() {
 
         for (const item of quote.items) {
           const uploadSqlId =
-            source === 'album'
-              ? fileSqlIds.get(item.sourcePhotoId || '')
-              : item.uploadFileId;
+            source === 'album' ? fileSqlIds.get(item.sourcePhotoId || '') : item.uploadFileId;
           await unit.insert('print_order_items', {
             print_order_id: orderId,
             source_kind: item.sourceKind,
             upload_file_id: uploadSqlId || null,
             source_photo_id: item.sourcePhotoId || null,
             file_name: item.fileName,
-            material_id: await unit.resolve('print_materials', item.materialId, ['print_materials']),
+            material_id: await unit.resolve('print_materials', item.materialId, [
+              'print_materials',
+            ]),
             material_name: item.materialName,
             size_id: await unit.resolve('print_sizes', item.sizeId, ['print_sizes']),
             size_name: item.sizeName,
@@ -1394,7 +1476,9 @@ export function sqlPrintOrderRoutes() {
         }
         if (req.query.search && typeof req.query.search === 'string' && req.query.search.trim()) {
           const q = `%${req.query.search.trim()}%`;
-          where.push('(o.order_code LIKE ? OR o.payment_reference LIKE ? OR u.name LIKE ? OR u.username LIKE ?)');
+          where.push(
+            '(o.order_code LIKE ? OR o.payment_reference LIKE ? OR u.name LIKE ? OR u.username LIKE ?)',
+          );
           args.push(q, q, q, q);
         }
         const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -1468,7 +1552,8 @@ export function sqlPrintOrderRoutes() {
           'SELECT * FROM print_order_items WHERE id=? AND print_order_id=?',
           [itemId, orderId],
         );
-        if (!item || !item.upload_file_id) throw new SqlProblem(404, 'Không tìm thấy ảnh của đơn in.');
+        if (!item || !item.upload_file_id)
+          throw new SqlProblem(404, 'Không tìm thấy ảnh của đơn in.');
         const file = await unit.one('SELECT * FROM print_uploaded_files WHERE id=?', [
           item.upload_file_id,
         ]);
@@ -1566,18 +1651,7 @@ export function sqlPrintOrderRoutes() {
             "UPDATE print_payments SET status='void', updated_at=? WHERE print_order_id=? AND status='pending'",
             [now, id],
           );
-          const pricing = readJson<Record<string, any>>(order.pricing, {});
-          const used = Number(pricing.freeImagesUsed || 0);
-          if (
-            order.entitlement_id &&
-            used > 0 &&
-            ['awaiting_payment', 'paid', 'received', 'checking_file', 'issue'].includes(oldStatus)
-          ) {
-            await unit.execute(
-              'UPDATE print_gift_entitlements SET used_quantity = GREATEST(0, used_quantity - ?), updated_at=? WHERE id=?',
-              [used, now, order.entitlement_id],
-            );
-          }
+          await releaseUnusedPrintGift(unit, order, now);
         }
         await unit.insert('print_order_status_history', {
           print_order_id: id,
@@ -1589,7 +1663,11 @@ export function sqlPrintOrderRoutes() {
           tracking_code: trackingCode || shipping?.tracking_code || '',
           at: now,
         });
-        return sqlPrintOrderDto(unit, (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!, a);
+        return sqlPrintOrderDto(
+          unit,
+          (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!,
+          a,
+        );
       }, true);
       sendResponse(res, 200, true, 'Đã cập nhật trạng thái đơn in.', detail);
     }),
@@ -1619,14 +1697,7 @@ export function sqlPrintOrderRoutes() {
           "UPDATE print_payments SET status='void', updated_at=? WHERE print_order_id=? AND status='pending'",
           [now, id],
         );
-        const pricing = readJson<Record<string, any>>(order.pricing, {});
-        const used = Number(pricing.freeImagesUsed || 0);
-        if (order.entitlement_id && used > 0) {
-          await unit.execute(
-            'UPDATE print_gift_entitlements SET used_quantity = GREATEST(0, used_quantity - ?), updated_at=? WHERE id=?',
-            [used, now, order.entitlement_id],
-          );
-        }
+        await releaseUnusedPrintGift(unit, order, now);
         await unit.update('print_orders', 'id', id, {
           status: 'cancelled',
           version: Number(order.version) + 1,
@@ -1642,7 +1713,11 @@ export function sqlPrintOrderRoutes() {
           tracking_code: '',
           at: now,
         });
-        return sqlPrintOrderDto(unit, (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!, a);
+        return sqlPrintOrderDto(
+          unit,
+          (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!,
+          a,
+        );
       }, true);
       sendResponse(res, 200, true, 'Đã hủy đơn in ảnh.', detail);
     }),
@@ -1713,7 +1788,11 @@ export function sqlPrintOrderRoutes() {
           tracking_code: '',
           at: now,
         });
-        return sqlPrintOrderDto(unit, (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!, a);
+        return sqlPrintOrderDto(
+          unit,
+          (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!,
+          a,
+        );
       }, true);
       sendResponse(res, 200, true, 'Đã xác nhận thanh toán thủ công cho đơn in.', detail);
     }),
@@ -1739,7 +1818,12 @@ export function sqlPrintOrderRoutes() {
           [id],
         );
         const refundable = Math.max(0, integer(paidRow?.s || 0) - integer(refRow?.s || 0));
-        const amount = integer(req.body?.amount ?? refundable, 'Số tiền hoàn', 1, Math.max(1, refundable));
+        const amount = integer(
+          req.body?.amount ?? refundable,
+          'Số tiền hoàn',
+          1,
+          Math.max(1, refundable),
+        );
         if (refundable < 1) throw new SqlProblem(400, 'Đơn không còn số dư để hoàn tiền.');
         const now = new Date();
         const catId = await ensureSqlCategory(unit, 'Hoàn tiền in ảnh', 'expense');
@@ -1788,7 +1872,11 @@ export function sqlPrintOrderRoutes() {
           tracking_code: '',
           at: now,
         });
-        return sqlPrintOrderDto(unit, (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!, a);
+        return sqlPrintOrderDto(
+          unit,
+          (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!,
+          a,
+        );
       }, true);
       sendResponse(res, 200, true, 'Đã ghi nhận hoàn tiền đơn in.', detail);
     }),
@@ -1820,7 +1908,11 @@ export function sqlPrintOrderRoutes() {
           tracking_code: '',
           at: now,
         });
-        return sqlPrintOrderDto(unit, (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!, a);
+        return sqlPrintOrderDto(
+          unit,
+          (await unit.one('SELECT * FROM print_orders WHERE id=?', [id]))!,
+          a,
+        );
       }, true);
       sendResponse(res, 200, true, 'Đã lưu ghi chú đơn in.', detail);
     }),

@@ -438,7 +438,7 @@ export async function createYearbook(unit: SqlUnit, user: SqlActor, input: any, 
       deliveryDays: pkg!.delivery_days || undefined,
       studentsPerCrew: pkg!.students_per_crew || undefined,
       description: pkg!.description || '',
-      ...(packageView.printGift ? { printGift: packageView.printGift } : {}),
+      printGift: packageView.printGift ?? { enabled: false },
     };
   const id = await unit.insert('orders', {
     service_type: 'yearbook',
