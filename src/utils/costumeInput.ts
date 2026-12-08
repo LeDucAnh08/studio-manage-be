@@ -41,6 +41,7 @@ export interface CostumeInput {
   rentalPrice?: number;
   rentalDailyPrice?: number | null;
   rentalSecurityDeposit?: number | null;
+  compensationPrice?: number | null;
   inventory?: CostumeInventoryInput[];
 }
 
@@ -75,6 +76,7 @@ export const readCostumeInput = (
     'rentalPrice',
     'rentalDailyPrice',
     'rentalSecurityDeposit',
+    'compensationPrice',
     'inventory',
   ]);
   if (Object.keys(body).some((key) => !allowed.has(key))) {
@@ -150,6 +152,14 @@ export const readCostumeInput = (
     if (deposit === null && body.rentalSecurityDeposit !== null)
       return { ok: false, error: 'Cọc bảo đảm phải là số nguyên không âm hoặc để trống' };
     value.rentalSecurityDeposit = deposit;
+  }
+
+  if (body.compensationPrice !== undefined) {
+    const compensation =
+      body.compensationPrice === null ? null : parseNonNegativeInteger(body.compensationPrice);
+    if (compensation === null && body.compensationPrice !== null)
+      return { ok: false, error: 'Giá trang phục phải là số nguyên không âm hoặc để trống' };
+    value.compensationPrice = compensation;
   }
 
   if (body.inventory !== undefined) {

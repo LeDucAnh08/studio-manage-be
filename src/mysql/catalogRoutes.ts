@@ -186,6 +186,7 @@ export function catalogRoutes() {
           rental_price: value.rentalPrice,
           rental_daily_price: value.rentalDailyPrice,
           rental_security_deposit: value.rentalSecurityDeposit,
+          compensation_price: value.compensationPrice,
           updated_at: new Date(),
         };
         const saved =

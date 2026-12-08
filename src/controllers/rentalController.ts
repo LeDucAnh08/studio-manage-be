@@ -420,10 +420,31 @@ export const listRentals = async (req: Request, res: Response): Promise<void> =>
     respondProblem(res, error);
   }
 };
+const attachLineCompensation = async (orderObj: any) => {
+  const lines = orderObj?.quote?.lines;
+  if (!Array.isArray(lines) || !lines.length) return orderObj;
+  const ids = [...new Set(lines.map((l: any) => String(l.costumeId)).filter(Boolean))];
+  if (!ids.length) return orderObj;
+  const rows = await Costume.find({ _id: { $in: ids } })
+    .select('compensationPrice')
+    .lean();
+  const byId = new Map(rows.map((r: any) => [String(r._id), r.compensationPrice ?? null]));
+  return {
+    ...orderObj,
+    quote: {
+      ...orderObj.quote,
+      lines: lines.map((line: any) => ({
+        ...line,
+        compensationPrice: byId.get(String(line.costumeId)) ?? null,
+      })),
+    },
+  };
+};
+
 export const getRental = async (req: Request, res: Response): Promise<void> => {
   try {
     const order = await owned(req);
-    sendResponse(res, 200, true, 'OK', dto(order.toObject(), req));
+    sendResponse(res, 200, true, 'OK', await attachLineCompensation(dto(order.toObject(), req)));
   } catch (error) {
     respondProblem(res, error);
   }
@@ -955,7 +976,13 @@ export const actRental = async (req: Request, res: Response): Promise<void> => {
         );
       result = order;
     });
-    sendResponse(res, 200, true, 'Đã cập nhật đơn thuê.', dto(result.toObject(), req));
+    sendResponse(
+      res,
+      200,
+      true,
+      'Đã cập nhật đơn thuê.',
+      await attachLineCompensation(dto(result.toObject(), req)),
+    );
   } catch (error) {
     respondProblem(res, error);
   }

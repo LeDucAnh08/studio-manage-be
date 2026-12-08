@@ -114,6 +114,10 @@ export async function costumesDto(unit: SqlUnit, rows: Record<string, any>[]) {
       rentalDailyPrice: row.rental_daily_price === null ? null : integer(row.rental_daily_price),
       rentalSecurityDeposit:
         row.rental_security_deposit === null ? null : integer(row.rental_security_deposit),
+      compensationPrice:
+        row.compensation_price === null || row.compensation_price === undefined
+          ? null
+          : integer(row.compensation_price),
       type: type ? { _id: typeAliases.get(String(type.id))!, name: type.name } : null,
       inventory: inventory
         .filter((value) => String(value.costume_id) === String(row.id))

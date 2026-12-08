@@ -142,6 +142,7 @@ export function publicRoutes() {
             rentalPrice: dto.rentalPrice,
             rentalDailyPrice: dto.rentalDailyPrice,
             rentalSecurityDeposit: dto.rentalSecurityDeposit,
+            compensationPrice: dto.compensationPrice,
             rentalDays: period.rentalDays,
             availableBySize,
             sizes,

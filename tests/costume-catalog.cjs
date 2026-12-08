@@ -220,6 +220,7 @@ test('public catalog filters daily prices and exposes only safe availability fie
       rentalPrice: 50000,
       rentalDailyPrice: 20000,
       rentalSecurityDeposit: null,
+      compensationPrice: null,
       rentalDays: 3,
       availableBySize: { FREE: 5 },
       sizes: ['FREE'],
@@ -493,4 +494,25 @@ test('stock edits preserve combined rental and schedule holds, including schedul
     () => ensureRentalStockPreserved(new Types.ObjectId(id), stock.inventory, {}),
     { status: 409 },
   );
+});
+
+test('compensationPrice validates as non-negative integer or null for lost-costume settlement', () => {
+  for (const invalid of [-1, 1.5, false, {}, '', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(readCostumeInput({ compensationPrice: invalid }, true).ok, false);
+  }
+  assert.deepEqual(readCostumeInput({ compensationPrice: null }, true), {
+    ok: true,
+    value: { compensationPrice: null },
+  });
+  assert.deepEqual(readCostumeInput({ compensationPrice: 0 }, true), {
+    ok: true,
+    value: { compensationPrice: 0 },
+  });
+  assert.deepEqual(readCostumeInput({ compensationPrice: '500000' }, true), {
+    ok: true,
+    value: { compensationPrice: 500000 },
+  });
+  const doc = new Costume({ name: 'Áo dài', compensationPrice: 500000 });
+  assert.equal(doc.compensationPrice, 500000);
+  assert.equal(doc.validateSync(), undefined);
 });

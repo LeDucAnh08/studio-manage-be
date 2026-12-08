@@ -344,6 +344,23 @@ async function quoteDto(unit: SqlUnit, row: any) {
   const lines = await unit.rows('SELECT * FROM quote_lines WHERE quote_id=? ORDER BY position,id', [
     row.id,
   ]);
+  const costumeIds = [
+    ...new Set(lines.filter((line) => line.costume_id).map((line) => String(line.costume_id))),
+  ];
+  const compRows = costumeIds.length
+    ? await unit.rows<{ id: string; compensation_price: string | number | null }>(
+        `SELECT CAST(id AS CHAR) AS id, compensation_price FROM costumes WHERE id IN (${costumeIds.map(() => '?').join(',')})`,
+        costumeIds,
+      )
+    : [];
+  const compBySqlId = new Map(
+    compRows.map((c) => [
+      String(c.id),
+      c.compensation_price === null || c.compensation_price === undefined
+        ? null
+        : integer(c.compensation_price),
+    ]),
+  );
   return {
     _sqlId: String(row.id),
     version: row.version ?? undefined,
@@ -369,6 +386,9 @@ async function quoteDto(unit: SqlUnit, row: any) {
         size: line.size,
         quantity: integer(Number(line.quantity)),
         unitPrice: integer(line.unit_price),
+        compensationPrice: line.costume_id
+          ? (compBySqlId.get(String(line.costume_id)) ?? null)
+          : null,
       })),
     ),
   };

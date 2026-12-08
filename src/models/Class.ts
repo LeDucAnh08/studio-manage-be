@@ -1,4 +1,10 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
+import {
+  CLASS_PIPELINE_STAGES,
+  type ClassActivityEntry,
+  type ClassContractData,
+  type ClassPipelineStage,
+} from '../services/classCrm';
 
 export interface IClass extends Document {
   className: string;
@@ -12,6 +18,17 @@ export interface IClass extends Document {
   notes?: string;
   createdBy?: Types.ObjectId;
   publicAccessToken?: string;
+  pipelineStage: ClassPipelineStage;
+  customerSource?: string;
+  assignedSale?: Types.ObjectId | null;
+  expectedShootDate?: Date | null;
+  depositAmount: number;
+  depositDate?: Date | null;
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  contractUrl?: string;
+  contractData?: ClassContractData | null;
+  activityLogs: ClassActivityEntry[];
 }
 
 const classSchema = new Schema<IClass>(
@@ -27,6 +44,22 @@ const classSchema = new Schema<IClass>(
     notes: { type: String },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
     publicAccessToken: { type: String, select: false, index: true },
+    pipelineStage: {
+      type: String,
+      enum: CLASS_PIPELINE_STAGES,
+      default: 'not_started',
+      index: true,
+    },
+    customerSource: { type: String, trim: true, default: '' },
+    assignedSale: { type: Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    expectedShootDate: { type: Date, default: null },
+    depositAmount: { type: Number, default: 0, min: 0 },
+    depositDate: { type: Date, default: null },
+    driveFolderId: { type: String, trim: true, default: '' },
+    driveFolderUrl: { type: String, trim: true, default: '' },
+    contractUrl: { type: String, trim: true, default: '' },
+    contractData: { type: Schema.Types.Mixed, default: null },
+    activityLogs: { type: Schema.Types.Mixed, default: [] },
   },
   { timestamps: true, collection: 'classes' },
 );

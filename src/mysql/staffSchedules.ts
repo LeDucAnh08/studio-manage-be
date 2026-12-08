@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import PDFDocument from 'pdfkit';
 import { sqlProtect, lockActor } from './accounts';
 import { actor, roles, handle, type SqlActor } from './http';
-import { integer, SqlProblem, readSql, transaction, type SqlUnit } from './database';
+import { integer, json, readJson, SqlProblem, readSql, transaction, type SqlUnit } from './database';
 import { text, vietnamDate, costumeDto, packageDto } from './catalog';
 import { staffPage, staffDate, classRow, classDto, staffPerson } from './staffData';
 import { yearbookQuote } from './yearbookStore';
@@ -148,7 +149,7 @@ async function crewAvailable(
       );
   }
 }
-async function parseSchedule(unit: SqlUnit, body: any, existing?: Record<string, any>) {
+export async function parseSchedule(unit: SqlUnit, body: any, existing?: Record<string, any>) {
   const shoot = day(body.shootDate),
     startTime = text(body.startTime || '', 20, false),
     endTime = text(body.endTime || '', 20, false),
@@ -293,7 +294,7 @@ async function stockAvailable(unit: SqlUnit, entries: Array<Record<string, any>>
     }
   }
 }
-async function saveSchedule(
+export async function saveSchedule(
   unit: SqlUnit,
   payload: Awaited<ReturnType<typeof parseSchedule>>,
   id?: string,
@@ -652,12 +653,52 @@ export function scheduleRoutes() {
             update.booked_by = id;
           }
           await unit.update('schedules', 'id', row.id, update);
-        } else
+        } else {
           await saveSchedule(
             unit,
             await parseSchedule(unit, { ...(await scheduleDto(unit, row)), ...req.body }, row),
             String(row.id),
           );
+          if (req.body.status === 'completed' && row.class_id) {
+            const cls = await unit.one(
+              'SELECT id,pipeline_stage,activity_logs FROM classYearbook WHERE id=? FOR UPDATE',
+              [row.class_id],
+            );
+            if (cls && (cls.pipeline_stage === 'not_shot' || cls.pipeline_stage === 'deposited')) {
+              const logs = readJson<any[]>(cls.activity_logs, []);
+              const nowIso = new Date().toISOString();
+              const actorName = user.name || user.username;
+              const nextLogs = [
+                {
+                  _id: randomUUID(),
+                  type: 'stage_change',
+                  fromStage: 'shot',
+                  toStage: 'printing_pending',
+                  note: 'Tự động chuyển sang Chưa trả ảnh in khi lịch chụp hoàn thành',
+                  actorId: user._id,
+                  actorName: 'Hệ thống',
+                  at: nowIso,
+                },
+                {
+                  _id: randomUUID(),
+                  type: 'stage_change',
+                  fromStage: cls.pipeline_stage,
+                  toStage: 'shot',
+                  note: 'Hoàn tất buổi chụp',
+                  actorId: user._id,
+                  actorName,
+                  at: nowIso,
+                },
+                ...(Array.isArray(logs) ? logs : []),
+              ].slice(0, 200);
+              await unit.update('classYearbook', 'id', cls.id, {
+                pipeline_stage: 'printing_pending',
+                activity_logs: json(nextLogs),
+                updated_at: new Date(),
+              });
+            }
+          }
+        }
         return scheduleDto(unit, await scheduleRow(unit, row.id, user));
       }, true);
       sendResponse(res, 200, true, 'Cập nhật thành công', result);

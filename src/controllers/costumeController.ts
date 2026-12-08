@@ -244,7 +244,7 @@ export const getPublicCatalog = async (req: Request, res: Response): Promise<voi
 
   const costumes = await Costume.find(filter)
     .select(
-      'name description imageUrl gender itemKind rentalPrice rentalDailyPrice rentalSecurityDeposit type inventory',
+      'name description imageUrl gender itemKind rentalPrice rentalDailyPrice rentalSecurityDeposit compensationPrice type inventory',
     )
     .populate('type', 'name')
     .sort({ name: 1 })
@@ -276,6 +276,7 @@ export const getPublicCatalog = async (req: Request, res: Response): Promise<voi
         category: type?.name ?? null,
         rentalPrice: costume.rentalPrice ?? 0,
         rentalSecurityDeposit: costume.rentalSecurityDeposit ?? null,
+        compensationPrice: costume.compensationPrice ?? null,
         rentalDailyPrice:
           Number.isSafeInteger(costume.rentalDailyPrice) && (costume.rentalDailyPrice ?? 0) > 0
             ? costume.rentalDailyPrice

@@ -11,6 +11,7 @@ export interface ICostume extends Document {
   rentalPrice: number;
   rentalDailyPrice?: number | null;
   rentalSecurityDeposit?: number | null;
+  compensationPrice?: number | null;
   inventory: Array<{
     size: string;
     quantity: number;
@@ -100,6 +101,15 @@ const costumeSchema = new Schema<ICostume>(
         validator: (value: number | null) =>
           value === null || (Number.isSafeInteger(value) && value >= 0),
         message: 'Cọc bảo đảm phải là số nguyên không âm hoặc để trống',
+      },
+    },
+    compensationPrice: {
+      type: Number,
+      default: null,
+      validate: {
+        validator: (value: number | null) =>
+          value === null || (Number.isSafeInteger(value) && value >= 0),
+        message: 'Giá trang phục phải là số nguyên không âm hoặc để trống',
       },
     },
   },
