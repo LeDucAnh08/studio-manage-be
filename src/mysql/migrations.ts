@@ -73,7 +73,8 @@ export function migrationSource(
     | '004-print-orders.sql'
     | '005-class-crm-contracts.sql'
     | '006-class-feedback-token.sql'
-    | '007-costume-compensation-price.sql',
+    | '007-costume-compensation-price.sql'
+    | '008-class-deposit-package.sql',
 ) {
   const file = path.resolve(__dirname, '../../../docs/database/mysql', name);
   const text = fs.readFileSync(file, 'utf8');
@@ -171,6 +172,26 @@ export async function upgradeCostumeCompensationSchema(unit: SqlUnit) {
     const saved = readJson<any>(found.payload, {});
     if (saved.sha256 !== source.sha256)
       throw new Error('Costume compensation migration checksum differs');
+    if (saved.status === 'complete') return;
+  }
+  await unit.execute(
+    'INSERT INTO seed_markers(marker_key,payload) VALUES (?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload)',
+    [key, json({ sha256: source.sha256, status: 'started' })],
+  );
+  for (const statement of source.statements) await unit.connection.query(statement);
+  await unit.execute(
+    'INSERT INTO seed_markers(marker_key,payload,completed_at) VALUES (?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE payload=VALUES(payload),completed_at=VALUES(completed_at)',
+    [key, json({ sha256: source.sha256, status: 'complete' })],
+  );
+}
+export async function upgradeClassDepositPackageSchema(unit: SqlUnit) {
+  const source = migrationSource('008-class-deposit-package.sql');
+  const key = 'codex:mysql:schema:008-class-deposit-package';
+  const found = await unit.one('SELECT payload FROM seed_markers WHERE marker_key=?', [key]);
+  if (found) {
+    const saved = readJson<any>(found.payload, {});
+    if (saved.sha256 !== source.sha256)
+      throw new Error('Class deposit package migration checksum differs');
     if (saved.status === 'complete') return;
   }
   await unit.execute(

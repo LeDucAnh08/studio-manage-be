@@ -24,6 +24,7 @@ export interface IClass extends Document {
   expectedShootDate?: Date | null;
   depositAmount: number;
   depositDate?: Date | null;
+  selectedPackage?: Types.ObjectId | null;
   driveFolderId?: string;
   driveFolderUrl?: string;
   contractUrl?: string;
@@ -55,6 +56,7 @@ const classSchema = new Schema<IClass>(
     expectedShootDate: { type: Date, default: null },
     depositAmount: { type: Number, default: 0, min: 0 },
     depositDate: { type: Date, default: null },
+    selectedPackage: { type: Schema.Types.ObjectId, ref: 'Package', default: null },
     driveFolderId: { type: String, trim: true, default: '' },
     driveFolderUrl: { type: String, trim: true, default: '' },
     contractUrl: { type: String, trim: true, default: '' },

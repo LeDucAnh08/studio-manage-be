@@ -12,6 +12,7 @@ import Schedule from '../models/Schedule';
 import Student from '../models/Student';
 import Transaction from '../models/Transaction';
 import User from '../models/User';
+import { appendActivity } from '../services/classCrm';
 import {
   withResourceTransaction,
   WorkflowProblem,
@@ -877,12 +878,62 @@ const logEvent = (
   if (workflow.events.length > 200) workflow.events.splice(0, workflow.events.length - 200);
 };
 
+const findDefaultSuperadmin = async (session: ClientSession) => {
+  const username = (process.env.SEED_ADMIN_USERNAME || 'superadmin').trim();
+  const byUsername = await User.findOne({ username, isActive: true })
+    .select('_id')
+    .session(session)
+    .lean();
+  if (byUsername) return byUsername._id;
+  const fallback = await User.findOne({ roles: 0, isActive: true })
+    .sort({ createdAt: 1 })
+    .select('_id')
+    .session(session)
+    .lean();
+  return fallback?._id || null;
+};
+
 const createLinkedCustomer = async (
   booking: any,
   workflow: IBookingWorkflow,
   session: ClientSession,
 ) => {
-  if (workflow.customer) return;
+  const depositNet = Math.max(0, netReceived(workflow));
+  const isWebPackageOrder = Boolean(booking.packageAgreement);
+  const shouldJumpToNotShot = depositNet > 0 || isWebPackageOrder;
+  const superadminId = await findDefaultSuperadmin(session);
+  const depositPayment = workflow.payments.find((p: any) => p.kind === 'deposit');
+  if (workflow.customer) {
+    if (shouldJumpToNotShot) {
+      const existing = await Class.findById(workflow.customer).session(session);
+      if (existing) {
+        const currentStage = existing.pipelineStage || 'not_started';
+        if (['not_started', 'contacting', 'contacted', 'deposited'].includes(currentStage)) {
+          existing.pipelineStage = 'not_shot';
+          existing.activityLogs = appendActivity(existing.activityLogs, {
+            type: 'stage_change',
+            fromStage: currentStage,
+            toStage: 'not_shot',
+            note: isWebPackageOrder
+              ? 'Lớp tự chọn gói và đặt cọc trên trang web'
+              : 'Lớp đã đặt cọc và chốt lịch chụp',
+            actorId: superadminId ? String(superadminId) : undefined,
+            actorName: 'Hệ thống',
+            at: new Date().toISOString(),
+          });
+        }
+        if (!existing.assignedSale && superadminId) existing.assignedSale = superadminId;
+        if (!existing.selectedPackage && booking.package)
+          existing.selectedPackage = booking.package;
+        if (depositNet > 0 && Number(existing.depositAmount || 0) <= 0) {
+          existing.depositAmount = depositNet;
+          existing.depositDate = depositPayment?.receivedAt || new Date();
+        }
+        await existing.save({ session });
+      }
+    }
+    return;
+  }
   const members = workflow.members;
   const totalMale = members.filter((member: any) => member.gender === 'male').length;
   const totalFemale = members.filter((member: any) => member.gender === 'female').length;
@@ -898,6 +949,25 @@ const createLinkedCustomer = async (
         totalMale,
         totalFemale,
         notes: booking.note,
+        pipelineStage: shouldJumpToNotShot ? 'not_shot' : 'not_started',
+        assignedSale: superadminId,
+        selectedPackage: booking.package || null,
+        depositAmount: depositNet,
+        depositDate: depositNet > 0 ? depositPayment?.receivedAt || new Date() : null,
+        expectedShootDate: workflow.quote?.proposedSchedule?.shootDate || booking.startAt || null,
+        activityLogs: shouldJumpToNotShot
+          ? appendActivity([], {
+              type: 'stage_change',
+              fromStage: 'not_started',
+              toStage: 'not_shot',
+              note: isWebPackageOrder
+                ? 'Lớp tự chọn gói và đặt cọc trên trang web'
+                : 'Lớp đã đặt cọc và chốt lịch chụp',
+              actorId: superadminId ? String(superadminId) : undefined,
+              actorName: 'Hệ thống',
+              at: new Date().toISOString(),
+            })
+          : [],
         createdBy: booking.client,
       },
     ],
@@ -1128,6 +1198,7 @@ const confirmWorkflowResources = async (
     .slice(1)
     .map((id: string) => new Types.ObjectId(id));
   await createLinkedCustomer(booking, workflow, session);
+  const scheduleCreatorId = actor?._id || (await findDefaultSuperadmin(session));
   const [schedule] = await Schedule.create(
     [
       {
@@ -1149,7 +1220,7 @@ const confirmWorkflowResources = async (
         supportPhotographers: resourceValues.photographerIds
           .slice(1)
           .map((id: string) => new Types.ObjectId(String(id))),
-        bookedBy: actor?._id,
+        bookedBy: scheduleCreatorId || undefined,
         status: 'confirmed',
         notes: booking.note,
         workflowBooking: booking._id,

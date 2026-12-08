@@ -24,7 +24,10 @@ import {
 } from '../services/classCrm';
 import { createFolderAndLog } from '../services/googleSheetService';
 
-function appendActivity(existing: ClassActivityEntry[] | undefined, entry: Omit<ClassActivityEntry, '_id'>) {
+function appendActivity(
+  existing: ClassActivityEntry[] | undefined,
+  entry: Omit<ClassActivityEntry, '_id'>,
+) {
   const list = Array.isArray(existing) ? existing : [];
   const next: ClassActivityEntry = { _id: crypto.randomUUID(), ...entry };
   return [next, ...list].slice(0, 200);
@@ -77,6 +80,7 @@ export const getAll = async (req: Request, res: Response): Promise<void> => {
       .skip(skip)
       .limit(limitNum)
       .populate('assignedSale', 'name username')
+      .populate('selectedPackage', 'name pricePerMember')
       .populate('createdBy', 'name username')
       .lean(),
     Class.countDocuments(filter),
@@ -94,8 +98,7 @@ export const getAll = async (req: Request, res: Response): Promise<void> => {
   const normalized = data.map((item: any) => ({
     ...item,
     pipelineStage: item.pipelineStage || 'not_started',
-    createdByUser:
-      item.createdBy && typeof item.createdBy === 'object' ? item.createdBy : null,
+    createdByUser: item.createdBy && typeof item.createdBy === 'object' ? item.createdBy : null,
     createdBy:
       item.createdBy && typeof item.createdBy === 'object'
         ? String(item.createdBy._id)
@@ -115,6 +118,7 @@ export const getOne = async (req: Request, res: Response): Promise<void> => {
   const customer = await Class.findById(req.params.id)
     .select('+publicAccessToken')
     .populate('assignedSale', 'name username')
+    .populate('selectedPackage', 'name pricePerMember')
     .populate('createdBy', 'name username')
     .lean<any>();
   if (!customer) {
@@ -206,6 +210,7 @@ export const create = async (req: Request, res: Response): Promise<void> => {
   const created = await Class.create(payload);
   const full = await Class.findById(created._id)
     .populate('assignedSale', 'name username')
+    .populate('selectedPackage', 'name pricePerMember')
     .lean();
   sendResponse(res, 201, true, 'Tạo khách hàng thành công', full || created);
 };
@@ -235,6 +240,7 @@ export const update = async (req: Request, res: Response): Promise<void> => {
   await existing.save();
   const full = await Class.findById(existing._id)
     .populate('assignedSale', 'name username')
+    .populate('selectedPackage', 'name pricePerMember')
     .lean();
   sendResponse(res, 200, true, 'Cập nhật thành công', full);
 };
@@ -272,6 +278,22 @@ export const updateStage = async (req: Request, res: Response): Promise<void> =>
   if ('assignedSale' in body) {
     cls.assignedSale = body.assignedSale || null;
   }
+  const requestedPackageId =
+    (typeof body.packageId === 'string' && body.packageId.trim()) ||
+    (typeof body.schedule?.packageId === 'string' && body.schedule.packageId.trim()) ||
+    '';
+  if (requestedPackageId) {
+    if (
+      !isValidObjectId(requestedPackageId) ||
+      !(await Package.exists({ _id: requestedPackageId }))
+    ) {
+      sendResponse(res, 400, false, 'Gói kỷ yếu không tồn tại.');
+      return;
+    }
+    cls.selectedPackage = requestedPackageId as any;
+  } else if (body.packageId === null) {
+    cls.selectedPackage = null;
+  }
   const nowIso = new Date().toISOString();
   cls.pipelineStage = finalStage;
   cls.activityLogs = appendActivity(cls.activityLogs, {
@@ -302,7 +324,7 @@ export const updateStage = async (req: Request, res: Response): Promise<void> =>
   if (requestedStage === 'deposited' && body.createSchedule && body.schedule?.shootDate) {
     await Schedule.create({
       customer: cls._id,
-      package: body.schedule.packageId || undefined,
+      package: body.schedule.packageId || body.packageId || undefined,
       shootDate: new Date(body.schedule.shootDate),
       startTime: body.schedule.startTime || '07:00',
       endTime: body.schedule.endTime || '17:00',
@@ -316,6 +338,7 @@ export const updateStage = async (req: Request, res: Response): Promise<void> =>
 
   const full = await Class.findById(cls._id)
     .populate('assignedSale', 'name username')
+    .populate('selectedPackage', 'name pricePerMember')
     .lean();
   sendResponse(res, 200, true, 'Đã cập nhật trạng thái lớp.', full);
 };
@@ -349,7 +372,8 @@ export const createOrLinkFolder = async (req: Request, res: Response): Promise<v
     sendResponse(res, 404, false, 'Không tìm thấy lớp học.');
     return;
   }
-  let folderUrl = typeof req.body?.driveFolderUrl === 'string' ? req.body.driveFolderUrl.trim() : '';
+  let folderUrl =
+    typeof req.body?.driveFolderUrl === 'string' ? req.body.driveFolderUrl.trim() : '';
   let folderId = typeof req.body?.driveFolderId === 'string' ? req.body.driveFolderId.trim() : '';
 
   if (!folderUrl) {
@@ -505,7 +529,12 @@ export const getFeedbackLink = async (req: Request, res: Response): Promise<void
   }
   const stage = (customer.pipelineStage || 'not_started') as ClassPipelineStage;
   if (!CLASS_AFTER_SHOOT_STAGES.has(stage)) {
-    sendResponse(res, 400, false, 'Chỉ có thể tạo link feedback sau khi lớp đã hoàn tất buổi chụp.');
+    sendResponse(
+      res,
+      400,
+      false,
+      'Chỉ có thể tạo link feedback sau khi lớp đã hoàn tất buổi chụp.',
+    );
     return;
   }
   if (!customer.publicAccessToken) {

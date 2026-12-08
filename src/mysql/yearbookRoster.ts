@@ -1,7 +1,20 @@
 import { integer, json, readJson, SqlProblem, type SqlUnit } from './database';
 import { digest } from './commands';
 import { text } from './catalog';
+import { appendActivity } from '../services/classCrm';
 import { yearbookRoster, type YearbookRow } from './yearbookStore';
+
+export async function defaultSuperadminUser(unit: SqlUnit) {
+  const username = (process.env.SEED_ADMIN_USERNAME || 'superadmin').trim();
+  const byUsername = await unit.one<{ id: string; name: string; username: string }>(
+    'SELECT CAST(id AS CHAR) AS id, name, username FROM users WHERE username=? AND is_active=1 LIMIT 1',
+    [username],
+  );
+  if (byUsername) return byUsername;
+  return unit.one<{ id: string; name: string; username: string }>(
+    'SELECT CAST(id AS CHAR) AS id, name, username FROM users WHERE role_id=0 AND is_active=1 ORDER BY id LIMIT 1',
+  );
+}
 
 export function normalizeYearbookMember(input: any) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
@@ -76,10 +89,34 @@ export async function initializeYearbookWorkflow(unit: SqlUnit, row: YearbookRow
   }
 }
 export async function yearbookClass(unit: SqlUnit, row: YearbookRow) {
+  const dep = await unit.one<{ net: number; last_at: Date | null }>(
+    "SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount ELSE amount END),0) AS net, MAX(CASE WHEN kind='deposit' THEN received_at ELSE NULL END) AS last_at FROM payments WHERE order_id=?",
+    [row.id],
+  );
+  const depositNet = Math.max(0, Number(dep?.net || 0));
+  const isWebPackageOrder = Boolean(row.agreement_snapshot || row.agreement);
+  const shouldJumpToNotShot = depositNet > 0 || isWebPackageOrder;
+  const superadmin = await defaultSuperadminUser(unit);
+  const nowIso = new Date().toISOString();
+
   let id = row.class_id;
   if (!id) {
+    const pkgName = row.packageSnapshot?.name || '';
+    const initialLogs = shouldJumpToNotShot
+      ? appendActivity([], {
+          type: 'stage_change',
+          fromStage: 'not_started',
+          toStage: 'not_shot',
+          note: isWebPackageOrder
+            ? 'Lớp tự chọn gói và đặt cọc trên trang web'
+            : 'Lớp đã đặt cọc và chốt lịch chụp',
+          actorId: superadmin ? await unit.external('users', superadmin.id, 'users') : undefined,
+          actorName: 'Hệ thống',
+          at: nowIso,
+        })
+      : [];
     id = await unit.insert('classYearbook', {
-      class_name: row.class_name || `${row.contact_name} - ${row.packageSnapshot.name}`,
+      class_name: row.class_name || `${row.contact_name}${pkgName ? ` - ${pkgName}` : ''}`,
       school: row.school || '',
       contact_name: row.contact_name,
       contact_phone: row.phone,
@@ -88,6 +125,13 @@ export async function yearbookClass(unit: SqlUnit, row: YearbookRow) {
       total_male: 0,
       total_female: 0,
       notes: row.note || '',
+      pipeline_stage: shouldJumpToNotShot ? 'not_shot' : 'not_started',
+      assigned_sale_id: superadmin?.id || null,
+      selected_package_id: row.package_id || null,
+      deposit_amount: depositNet,
+      deposit_date: depositNet > 0 ? dep?.last_at || new Date() : null,
+      expected_shoot_date: row.requested_start_at || null,
+      activity_logs: json(initialLogs),
       created_by: row.client_id,
       created_at: new Date(),
       updated_at: new Date(),
@@ -95,6 +139,46 @@ export async function yearbookClass(unit: SqlUnit, row: YearbookRow) {
     await unit.update('yearbook_orders', 'order_id', row.id, { class_id: id });
     row.class_id = id;
     await unit.execute('UPDATE studentYearbook SET class_id=? WHERE order_id=?', [id, row.id]);
+    await unit.execute(
+      'UPDATE finance_transactions SET class_id=? WHERE order_id=? AND class_id IS NULL',
+      [id, row.id],
+    );
+  } else if (shouldJumpToNotShot) {
+    const existing = await unit.one(
+      'SELECT id,pipeline_stage,assigned_sale_id,selected_package_id,deposit_amount,deposit_date,activity_logs FROM classYearbook WHERE id=? FOR UPDATE',
+      [id],
+    );
+    if (existing) {
+      const updates: Record<string, any> = { updated_at: new Date() };
+      const currentStage = existing.pipeline_stage || 'not_started';
+      if (['not_started', 'contacting', 'contacted', 'deposited'].includes(currentStage)) {
+        updates.pipeline_stage = 'not_shot';
+        updates.activity_logs = json(
+          appendActivity(readJson(existing.activity_logs, []), {
+            type: 'stage_change',
+            fromStage: currentStage,
+            toStage: 'not_shot',
+            note: isWebPackageOrder
+              ? 'Lớp tự chọn gói và đặt cọc trên trang web'
+              : 'Lớp đã đặt cọc và chốt lịch chụp',
+            actorId: superadmin ? await unit.external('users', superadmin.id, 'users') : undefined,
+            actorName: 'Hệ thống',
+            at: nowIso,
+          }),
+        );
+      }
+      if (!existing.assigned_sale_id && superadmin?.id) {
+        updates.assigned_sale_id = superadmin.id;
+      }
+      if (!existing.selected_package_id && row.package_id) {
+        updates.selected_package_id = row.package_id;
+      }
+      if (depositNet > 0 && Number(existing.deposit_amount || 0) <= 0) {
+        updates.deposit_amount = depositNet;
+        updates.deposit_date = dep?.last_at || new Date();
+      }
+      await unit.update('classYearbook', 'id', id, updates);
+    }
   }
   await updateYearbookClassCounts(unit, row);
   return String(id);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { WorkflowProblem } from './workflowTransactions';
 
 export const CLASS_PIPELINE_STAGES = [
@@ -415,4 +416,12 @@ export function buildClassContractData(params: {
     createdAt: now.toISOString(),
     createdByName: actorName,
   };
+}
+
+export function appendActivity(
+  logs: ClassActivityEntry[] | undefined,
+  entry: Omit<ClassActivityEntry, '_id'>,
+): ClassActivityEntry[] {
+  const next: ClassActivityEntry = { _id: randomUUID(), ...entry };
+  return [next, ...(Array.isArray(logs) ? logs : [])].slice(0, 100);
 }

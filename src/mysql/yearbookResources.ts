@@ -1,7 +1,7 @@
 import { integer, SqlProblem, type SqlUnit } from './database';
 import { text, vietnamDate } from './catalog';
 import type { SqlActor } from './http';
-import { yearbookClass } from './yearbookRoster';
+import { defaultSuperadminUser, yearbookClass } from './yearbookRoster';
 import { type YearbookRow, yearbookEvent, yearbookQuote } from './yearbookStore';
 
 const HOUR = 3600000;
@@ -214,12 +214,13 @@ export async function updateYearbookSchedule(
     status: 'confirmed',
     updated_at: new Date(),
   };
+  const superadmin = user?.sqlId ? null : await defaultSuperadminUser(unit);
   const scheduleId =
     existing?.id ||
     (await unit.insert('schedules', {
       order_id: row.id,
       ...data,
-      booked_by: user?.sqlId || null,
+      booked_by: user?.sqlId || superadmin?.id || null,
       notes: row.note || '',
       created_at: new Date(),
     }));
@@ -298,7 +299,14 @@ export async function confirmYearbookOrder(unit: SqlUnit, orderId: string, user?
   );
   if (paid < quote.depositRequired)
     throw new SqlProblem(409, 'Chưa đủ tiền cọc để chốt tài nguyên.');
-  if (await unit.one('SELECT id FROM schedules WHERE order_id=?', [row.id])) return;
+  row.packageSnapshot =
+    typeof row.package_snapshot === 'string'
+      ? JSON.parse(row.package_snapshot)
+      : row.package_snapshot;
+  if (await unit.one('SELECT id FROM schedules WHERE order_id=?', [row.id])) {
+    await yearbookClass(unit, row);
+    return;
+  }
   if (!row.agreement_snapshot) return;
   if (
     row.package_reservation_status !== 'held' ||
@@ -312,9 +320,5 @@ export async function confirmYearbookOrder(unit: SqlUnit, orderId: string, user?
       [row.id],
     )
   ).map((item) => String(item.user_id));
-  row.packageSnapshot =
-    typeof row.package_snapshot === 'string'
-      ? JSON.parse(row.package_snapshot)
-      : row.package_snapshot;
   await updateYearbookSchedule(unit, row, yearbookSchedule(quote.proposedSchedule), ids, [], user);
 }

@@ -162,3 +162,59 @@ test('resolveStageTransition auto-advances deposited->not_shot, shot->printing_p
   assert.equal(CLASS_AFTER_SHOOT_STAGES.has('deposited'), false);
   assert.equal(CLASS_AFTER_SHOOT_STAGES.has('deposit_cancelled'), false);
 });
+
+test('yearbookClass jumps web-deposited class straight to not_shot and defaults assigned_sale_id to superadmin', async () => {
+  const { yearbookClass } = require('../src/mysql/yearbookRoster');
+  const inserted = [];
+  const updated = [];
+  const fakeUnit = {
+    one: async (sql) => {
+      if (sql.includes('FROM payments')) {
+        return { net: 1500000, last_at: new Date('2026-12-08T10:00:00.000Z') };
+      }
+      if (sql.includes('FROM users WHERE username=?')) {
+        return { id: '1', name: 'Super Admin', username: 'superadmin' };
+      }
+      if (sql.includes('FROM studentYearbook')) {
+        return { total: 35, total_male: 17, total_female: 18 };
+      }
+      return null;
+    },
+    insert: async (table, data) => {
+      inserted.push({ table, data });
+      return '99';
+    },
+    update: async (table, key, id, data) => {
+      updated.push({ table, key, id, data });
+    },
+    execute: async () => 1,
+    external: async (_t, id) => `ext-${id}`,
+  };
+  const row = {
+    id: '501',
+    class_id: null,
+    class_name: '12A1 Web',
+    school: 'THPT Chu Văn An',
+    contact_name: 'Minh',
+    phone: '0901234567',
+    location: 'Hà Nội',
+    note: 'Đặt trên web',
+    package_id: '7',
+    packageSnapshot: { name: 'Vip 1' },
+    agreement_snapshot: '{"packageId":"pkg-vip1"}',
+    client_id: '42',
+    requested_start_at: new Date('2026-12-20T00:00:00.000Z'),
+  };
+
+  const classId = await yearbookClass(fakeUnit, row);
+  assert.equal(classId, '99');
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].table, 'classYearbook');
+  assert.equal(inserted[0].data.pipeline_stage, 'not_shot');
+  assert.equal(inserted[0].data.assigned_sale_id, '1');
+  assert.equal(inserted[0].data.selected_package_id, '7');
+  assert.equal(inserted[0].data.deposit_amount, 1500000);
+  const logs = JSON.parse(inserted[0].data.activity_logs);
+  assert.equal(logs[0].toStage, 'not_shot');
+  assert.ok(updated.some((u) => u.table === 'yearbook_orders' && u.data.class_id === '99'));
+});

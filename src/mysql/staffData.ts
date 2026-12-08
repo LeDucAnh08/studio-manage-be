@@ -2,7 +2,15 @@ import { Router, type Request } from 'express';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sqlProtect, lockActor } from './accounts';
 import { actor, roles, handle } from './http';
-import { SqlProblem, integer, readJson, json, readSql, transaction, type SqlUnit } from './database';
+import {
+  SqlProblem,
+  integer,
+  readJson,
+  json,
+  readSql,
+  transaction,
+  type SqlUnit,
+} from './database';
 import { text } from './catalog';
 import {
   buildClassContractData,
@@ -44,11 +52,27 @@ export async function staffPerson(unit: SqlUnit, id: any) {
       }
     : null;
 }
+async function selectedPackageSummary(unit: SqlUnit, packageId: any) {
+  if (!packageId) return null;
+  const row = await unit.one('SELECT id,name,price_per_member FROM yearbook_packages WHERE id=?', [
+    packageId,
+  ]);
+  if (!row) return null;
+  return {
+    _id: await unit.external('yearbook_packages', row.id, 'packages'),
+    name: row.name,
+    pricePerMember: Number(row.price_per_member || 0),
+  };
+}
+
 export async function classDto(unit: SqlUnit, row: Record<string, any>) {
-  const [extId, createdByUser, assignedSale] = await Promise.all([
+  const [extId, createdByUser, assignedSale, selectedPackage] = await Promise.all([
     unit.external('classYearbook', row.id, 'classes'),
     row.created_by ? staffPerson(unit, row.created_by) : Promise.resolve(null),
     row.assigned_sale_id ? staffPerson(unit, row.assigned_sale_id) : Promise.resolve(null),
+    row.selected_package_id
+      ? selectedPackageSummary(unit, row.selected_package_id)
+      : Promise.resolve(null),
   ]);
   const logs = readJson<ClassActivityEntry[]>(row.activity_logs, []);
   const contractData = readJson<any>(row.contract_data, null);
@@ -71,6 +95,7 @@ export async function classDto(unit: SqlUnit, row: Record<string, any>) {
     expectedShootDate: row.expected_shoot_date || null,
     depositAmount: Number(row.deposit_amount || 0),
     depositDate: row.deposit_date || null,
+    selectedPackage,
     driveFolderId: row.drive_folder_id || '',
     driveFolderUrl: row.drive_folder_url || '',
     contractUrl: row.contract_url || '',
@@ -200,10 +225,16 @@ export function classStudentRoutes() {
           const args: any[] = [];
           const search = text(req.query.search || '', 100, false);
           if (search) {
-            parts.push("LOCATE(?,CONCAT(class_name,' ',COALESCE(school,''),' ',contact_name,' ',contact_phone))>0");
+            parts.push(
+              "LOCATE(?,CONCAT(class_name,' ',COALESCE(school,''),' ',contact_name,' ',contact_phone))>0",
+            );
             args.push(search);
           }
-          if (req.query.stage && typeof req.query.stage === 'string' && (CLASS_PIPELINE_STAGES as readonly string[]).includes(req.query.stage)) {
+          if (
+            req.query.stage &&
+            typeof req.query.stage === 'string' &&
+            (CLASS_PIPELINE_STAGES as readonly string[]).includes(req.query.stage)
+          ) {
             parts.push('pipeline_stage=?');
             args.push(req.query.stage);
           }
@@ -227,8 +258,12 @@ export function classStudentRoutes() {
               `SELECT * FROM classYearbook ${where} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`,
               [...args, paging.limit, paging.offset],
             ),
-            unit.rows('SELECT pipeline_stage,COUNT(*) AS cnt FROM classYearbook GROUP BY pipeline_stage'),
-            unit.rows("SELECT DISTINCT TRIM(school) AS school FROM classYearbook WHERE school IS NOT NULL AND TRIM(school)<>'' ORDER BY school"),
+            unit.rows(
+              'SELECT pipeline_stage,COUNT(*) AS cnt FROM classYearbook GROUP BY pipeline_stage',
+            ),
+            unit.rows(
+              "SELECT DISTINCT TRIM(school) AS school FROM classYearbook WHERE school IS NOT NULL AND TRIM(school)<>'' ORDER BY school",
+            ),
           ]);
           const stageCounts: Record<string, number> = {};
           for (const st of CLASS_PIPELINE_STAGES) stageCounts[st] = 0;
@@ -308,7 +343,10 @@ export function classStudentRoutes() {
         const row = await classRow(unit, req.params.id, true);
         const stage = (row.pipeline_stage || 'not_started') as ClassPipelineStage;
         if (!CLASS_AFTER_SHOOT_STAGES.has(stage)) {
-          throw new SqlProblem(400, 'Chỉ có thể tạo link feedback sau khi lớp đã hoàn tất buổi chụp.');
+          throw new SqlProblem(
+            400,
+            'Chỉ có thể tạo link feedback sau khi lớp đã hoàn tất buổi chụp.',
+          );
         }
         let token = row.feedback_token ? String(row.feedback_token) : '';
         if (!token) {
@@ -434,6 +472,21 @@ export function classStudentRoutes() {
             ? await unit.resolve('users', body.assignedSale, ['users'])
             : null;
         }
+        const requestedPackageExternal =
+          (typeof body.packageId === 'string' && body.packageId.trim()) ||
+          (typeof body.schedule?.packageId === 'string' && body.schedule.packageId.trim()) ||
+          '';
+        if (requestedPackageExternal) {
+          const pkgId = await unit.resolve('yearbook_packages', requestedPackageExternal, [
+            'packages',
+          ]);
+          if (!(await unit.one('SELECT id FROM yearbook_packages WHERE id=?', [pkgId]))) {
+            throw new SqlProblem(400, 'Gói kỷ yếu không tồn tại.');
+          }
+          updates.selected_package_id = pkgId;
+        } else if (body.packageId === null) {
+          updates.selected_package_id = null;
+        }
         if (requestedStage === 'deposited') {
           const depAmount = Number(body.depositAmount ?? row.deposit_amount ?? 0);
           if (!Number.isFinite(depAmount) || depAmount <= 0) {
@@ -481,7 +534,7 @@ export function classStudentRoutes() {
           const extClassId = await unit.external('classYearbook', row.id, 'classes');
           const schedInput = {
             customer: extClassId,
-            package: body.schedule.packageId || undefined,
+            package: body.schedule.packageId || body.packageId || undefined,
             shootDate: body.schedule.shootDate,
             startTime: body.schedule.startTime || '07:00',
             endTime: body.schedule.endTime || '17:00',
@@ -494,7 +547,10 @@ export function classStudentRoutes() {
           await saveSchedule(unit, await parseSchedule(unit, schedInput));
         }
 
-        return classDto(unit, (await unit.one('SELECT * FROM classYearbook WHERE id=?', [row.id]))!);
+        return classDto(
+          unit,
+          (await unit.one('SELECT * FROM classYearbook WHERE id=?', [row.id]))!,
+        );
       }, true);
       sendResponse(res, 200, true, 'Đã cập nhật trạng thái lớp.', result);
     }),
@@ -516,7 +572,10 @@ export function classStudentRoutes() {
           }),
           updated_at: new Date(),
         });
-        return classDto(unit, (await unit.one('SELECT * FROM classYearbook WHERE id=?', [row.id]))!);
+        return classDto(
+          unit,
+          (await unit.one('SELECT * FROM classYearbook WHERE id=?', [row.id]))!,
+        );
       });
       sendResponse(res, 200, true, 'Đã thêm ghi chú.', result);
     }),
@@ -531,18 +590,23 @@ export function classStudentRoutes() {
 
       if (!folderUrl) {
         const latestSched = await readSql((unit) =>
-          unit.one('SELECT * FROM schedules WHERE class_id=? ORDER BY shoot_date DESC,id DESC LIMIT 1', [
-            cls.id,
-          ]),
+          unit.one(
+            'SELECT * FROM schedules WHERE class_id=? ORDER BY shoot_date DESC,id DESC LIMIT 1',
+            [cls.id],
+          ),
         );
         const drive = await createFolderAndLog({
           scheduleId: String(latestSched?.id || cls.id),
           school: cls.school || '',
           className: cls.class_name,
           shootDate: latestSched?.shoot_date
-            ? new Date(latestSched.shoot_date).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
+            ? new Date(latestSched.shoot_date).toLocaleDateString('vi-VN', {
+                timeZone: 'Asia/Ho_Chi_Minh',
+              })
             : cls.expected_shoot_date
-              ? new Date(cls.expected_shoot_date).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
+              ? new Date(cls.expected_shoot_date).toLocaleDateString('vi-VN', {
+                  timeZone: 'Asia/Ho_Chi_Minh',
+                })
               : new Date().toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }),
           location: latestSched?.location || cls.contact_address || '',
         });
@@ -571,7 +635,10 @@ export function classStudentRoutes() {
           }),
           updated_at: new Date(),
         });
-        return classDto(unit, (await unit.one('SELECT * FROM classYearbook WHERE id=?', [row.id]))!);
+        return classDto(
+          unit,
+          (await unit.one('SELECT * FROM classYearbook WHERE id=?', [row.id]))!,
+        );
       });
       sendResponse(res, 200, true, 'Đã lưu folder Google Drive cho lớp.', result);
     }),
@@ -647,7 +714,10 @@ export function classStudentRoutes() {
           }),
           updated_at: new Date(),
         });
-        return classDto(unit, (await unit.one('SELECT * FROM classYearbook WHERE id=?', [row.id]))!);
+        return classDto(
+          unit,
+          (await unit.one('SELECT * FROM classYearbook WHERE id=?', [row.id]))!,
+        );
       }, true);
       sendResponse(res, 200, true, 'Đã tạo hợp đồng cho lớp.', result);
     }),
