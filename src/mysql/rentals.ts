@@ -79,6 +79,7 @@ export async function createRentalSql(
   body: any,
   value: unknown,
   existingUnit?: SqlUnit,
+  createdBy: SqlActor = by,
 ) {
   const key = commandKey(value),
     period = rentalPeriod(body.receiveDate, body.returnDate, false);
@@ -208,8 +209,10 @@ export async function createRentalSql(
       rentalEvent(
         order,
         'requested',
-        'Khách đồng ý giá và điều khoản thuê. Hệ thống đã giữ hàng; vui lòng đặt cọc trong hạn.',
-        by,
+        createdBy.sqlId === by.sqlId
+          ? 'Khách đồng ý giá và điều khoản thuê. Hệ thống đã giữ hàng; vui lòng đặt cọc trong hạn.'
+          : 'Nhân viên tạo đơn đặt hộ và xác nhận giá, điều khoản thuê. Hệ thống đã giữ hàng; vui lòng đặt cọc trong hạn.',
+        createdBy,
       );
       await saveRental(unit, order);
       await createPaymentRequest(unit, {

@@ -322,7 +322,13 @@ export async function yearbookFeed(
   });
   return { data, pagination: { total, page, limit } };
 }
-export async function createYearbook(unit: SqlUnit, user: SqlActor, input: any, key?: string) {
+export async function createYearbook(
+  unit: SqlUnit,
+  user: SqlActor,
+  input: any,
+  key?: string,
+  createdBy: SqlActor = user,
+) {
   const packageValue = entityId(input.packageId),
     members = integer(input.members, 'Sĩ số', 1, 1000),
     contactName = text(input.contactName, 100),
@@ -520,16 +526,18 @@ export async function createYearbook(unit: SqlUnit, user: SqlActor, input: any, 
     'booking.create',
     'Đã nhận yêu cầu chụp kỉ yếu. Studio sẽ kiểm tra và phản hồi; thời gian này chưa được giữ chỗ.',
     'client',
-    user,
+    createdBy,
     'booking',
   );
   await yearbookEvent(
     unit,
     row,
     'booking.create',
-    `${contactName} gửi yêu cầu ${snapshot.name}. Cần kiểm tra và phản hồi.`,
+    createdBy.sqlId === user.sqlId
+      ? `${contactName} gửi yêu cầu ${snapshot.name}. Cần kiểm tra và phản hồi.`
+      : `${createdBy.name || createdBy.username} tạo yêu cầu ${snapshot.name} cho ${contactName}. Cần kiểm tra và phản hồi.`,
     'admin',
-    user,
+    createdBy,
     'booking',
   );
   return { id, created: true };

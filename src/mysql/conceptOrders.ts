@@ -72,6 +72,7 @@ export async function checkoutConceptSql(
   body: any,
   keyValue: unknown,
   existingUnit?: SqlUnit,
+  createdBy: SqlActor = by,
 ) {
   const key = commandKey(keyValue),
     fingerprint = digest(body);
@@ -256,7 +257,7 @@ export async function checkoutConceptSql(
         source: 'concept',
         action: 'checkout',
         message: 'Đang giữ chỗ 15 phút; chờ cọc 30%.',
-        actor_id: by.sqlId,
+        actor_id: createdBy.sqlId,
         occurred_at: now,
       });
       return {
