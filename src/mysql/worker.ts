@@ -16,6 +16,7 @@ import { expireRentalOrdersSql } from './rentals';
 import { expireYearbookBookings } from './yearbook';
 import { cleanupSqlDeliveryPhotos } from './deliveries';
 import { expireSqlPrintOrders } from './printOrders';
+import { dispatchSqlEmails, processSqlEmail, sqlEmailConfig } from './email';
 
 export async function sqlMaintenance() {
   await assertSqlRuntime();
@@ -25,6 +26,7 @@ export async function sqlMaintenance() {
   await expireRentalOrdersSql();
   await expireSqlPrintOrders();
   await cleanupSqlDeliveryPhotos();
+  if (sqlJobConfig().mode === 'legacy') await dispatchSqlEmails();
 }
 export async function processSqlAlbumJob(job: Job, token?: string) {
   const config = sqlJobConfig();
@@ -54,8 +56,7 @@ export async function runSqlWorker() {
   const config = sqlJobConfig();
   if (config.mode !== 'bullmq') throw new Error('MySQL worker requires BullMQ mode');
   await assertSqlRuntime();
-  if (process.env.EMAIL_ENABLED === 'true')
-    throw new Error('MySQL cutover requires the approved EMAIL_ENABLED=false setting');
+  sqlEmailConfig();
   const instance = randomUUID();
   await transaction(async (unit) => {
     const runtime = await assertSqlRuntime(unit);
@@ -79,6 +80,26 @@ export async function runSqlWorker() {
   );
   const connection = sqlRedis(true),
     workers = [
+      new Worker(
+        'email',
+        async (job, token) => {
+          if (job.data?.schemaVersion !== 2 || job.data.namespace !== config.namespace)
+            throw new Error('SQL email payload mismatch');
+          const id = entityId(job.data.emailId);
+          await processSqlEmail(id);
+          const row = await readSql((unit) =>
+            unit.one('SELECT status,locked_until,next_attempt_at FROM email_outbox WHERE id=?', [
+              id,
+            ]),
+          );
+          if (row && ['pending', 'sending'].includes(row.status) && sqlEmailConfig()) {
+            const next = row.status === 'sending' ? row.locked_until : row.next_attempt_at;
+            await job.moveToDelayed(Math.max(Date.now() + 2000, +new Date(next || 0)), token);
+            throw new DelayedError();
+          }
+        },
+        { connection, prefix: config.namespace, concurrency: 1 },
+      ),
       new Worker('album-sync', processSqlAlbumJob, {
         connection,
         prefix: config.namespace,
@@ -117,6 +138,7 @@ export async function runSqlWorker() {
         ),
       );
       await dispatchSqlOperations();
+      await dispatchSqlEmails();
     } catch (error) {
       if (error instanceof SqlProblem && error.code === 'WORKER_FENCED') {
         void shutdown();

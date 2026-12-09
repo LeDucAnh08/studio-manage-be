@@ -3,6 +3,7 @@ import { text, vietnamDate } from './catalog';
 import type { SqlActor } from './http';
 import { defaultSuperadminUser, yearbookClass } from './yearbookRoster';
 import { type YearbookRow, yearbookEvent, yearbookQuote } from './yearbookStore';
+import { enqueueOrderStateEmail } from './email';
 
 const HOUR = 3600000;
 export function yearbookSchedule(input: any, future = true) {
@@ -281,6 +282,8 @@ export async function updateYearbookSchedule(
     'client',
     user,
   );
+  if (!existing || existing.status === 'pending')
+    await enqueueOrderStateEmail(unit, row.id, 'schedule_confirmed');
   return scheduleId;
 }
 export async function confirmYearbookOrder(unit: SqlUnit, orderId: string, user?: SqlActor) {

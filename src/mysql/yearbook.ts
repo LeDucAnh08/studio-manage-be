@@ -1,5 +1,6 @@
 import { isOperator } from './salePolicy';
 import { Router } from 'express';
+import { enqueueServiceEmail } from './email';
 import {
   readSql,
   transaction,
@@ -784,6 +785,7 @@ export function yearbookRoutes() {
           'booking',
         );
         await yearbookEvent(unit, row, 'booking.review', note, 'admin', user, 'booking');
+        if (status === 'approved') await enqueueServiceEmail(unit, row.id, 'service_approved');
       }, true);
       sendResponse(res, 200, true, 'Đã phản hồi yêu cầu', { _id: req.params.id });
     }),

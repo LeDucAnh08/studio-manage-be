@@ -8,7 +8,9 @@ const express=require('express');
 const jwt=require('jsonwebtoken');
 require('ts-node/register/transpile-only');
 const db=require('../src/mysql/database');
-const {applyFreshSchema}=require('../src/mysql/migrations');
+const {applyFreshSchema,upgradeEmailSchema,upgradeSaleSchema,upgradeClassCrmSchema,upgradeClassFeedbackSchema,upgradeClassDepositPackageSchema}=require('../src/mysql/migrations');
+const email=require('../src/mysql/email');
+const jobs=require('../src/mysql/jobs');
 const rentalStore=require('../src/mysql/rentalStore');
 const rentalApi=require('../src/mysql/rentals');
 const conceptStore=require('../src/mysql/conceptOrderStore');
@@ -24,11 +26,14 @@ before(async()=>{
   assert.equal(state.kind,'studio-project-mysql-local');assert.equal(state.root,root);assert.match(database,/^studio_mysql_test_[a-f0-9]{16}$/);
   const ca=fs.readFileSync(path.join(root,'.workflow-tools/mysql-local/data/ca.pem'),'utf8');
   connection=await mysql.createConnection({host:'127.0.0.1',port:state.port,user:'root',password:state.rootPassword,ssl:{ca,rejectUnauthorized:true}});
-  await connection.query('CREATE DATABASE `'+database+'` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci');await connection.changeUser({database});await applyFreshSchema(new db.SqlUnit(connection));
-  Object.assign(process.env,{NODE_ENV:'test',MYSQL_HOST:'127.0.0.1',MYSQL_PORT:String(state.port),MYSQL_DATABASE:database,MYSQL_USER:'root',MYSQL_PASSWORD:state.rootPassword,MYSQL_SSL:'true',MYSQL_SSL_CA:ca,JWT_SECRET:'mysql-service-order-test-secret-32-characters',EMAIL_ENABLED:'false',SEPAY_ENABLED:'true',SEPAY_MODE:'sandbox',CLIENT_WORKFLOW_ENABLED:'true',SEPAY_WEBHOOK_SECRET:'mysql-test-webhook-secret-32-characters',MYSQL_PAYMENT_TEST_DATABASE:database,PAYMENT_BANK_CODE:'MBBank',SEPAY_BANK_GATEWAY:'MBBank',PAYMENT_BANK_NAME:'Test bank',PAYMENT_ACCOUNT_NUMBER:'123456789',PAYMENT_ACCOUNT_NAME:'Test account',RENTAL_MIN_LEAD_HOURS:'0',RENTAL_TURNAROUND_DAYS:'1'});
-  await db.initializeSql();
+  await connection.query('CREATE DATABASE `'+database+'` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci');await connection.changeUser({database});await applyFreshSchema(new db.SqlUnit(connection));await upgradeEmailSchema(new db.SqlUnit(connection));
+  const unit = new db.SqlUnit(connection);
+  await upgradeSaleSchema(unit); await upgradeClassCrmSchema(unit);
+  await upgradeClassFeedbackSchema(unit); await upgradeClassDepositPackageSchema(unit);
+  Object.assign(process.env,{NODE_ENV:'test',MYSQL_HOST:'127.0.0.1',MYSQL_PORT:String(state.port),MYSQL_DATABASE:database,MYSQL_USER:'root',MYSQL_PASSWORD:state.rootPassword,MYSQL_SSL:'true',MYSQL_SSL_CA:ca,JWT_SECRET:'mysql-service-order-test-secret-32-characters',EMAIL_ENABLED:'true',EMAIL_MODE:'test',EMAIL_FROM:'Studio <notify@example.test>',EMAIL_PUBLIC_URL:'http://localhost:4001',SEPAY_ENABLED:'true',SEPAY_MODE:'sandbox',CLIENT_WORKFLOW_ENABLED:'true',SEPAY_WEBHOOK_SECRET:'mysql-test-webhook-secret-32-characters',MYSQL_PAYMENT_TEST_DATABASE:database,PAYMENT_BANK_CODE:'MBBank',SEPAY_BANK_GATEWAY:'MBBank',PAYMENT_BANK_NAME:'Test bank',PAYMENT_ACCOUNT_NUMBER:'123456789',PAYMENT_ACCOUNT_NAME:'Test account',RENTAL_MIN_LEAD_HOURS:'0',RENTAL_TURNAROUND_DAYS:'1'});
+  await db.initializeSql();await jobs.initializeSqlRuntime();
   await db.transaction(async unit=>{
-    users={};for(const [name,role]of[['admin',0],['owner',6],['other',6],['photo',3],['photo2',3]]){const id=await unit.insert('users',{role_id:role,username:'mysql_test_'+name,name:'Test '+name,password_hash:'not-a-real-password',is_active:true,created_at:new Date(),updated_at:new Date()});users[name]={_id:id,sqlId:id,roles:[role],username:'mysql_test_'+name,isActive:true};}
+    users={};for(const [name,role]of[['admin',0],['owner',6],['other',6],['photo',3],['photo2',3]]){const id=await unit.insert('users',{role_id:role,username:'mysql_test_'+name,name:'Test '+name,email:name==='owner'?'owner@example.test':null,email_verified_at:name==='owner'?new Date():null,password_hash:'not-a-real-password',is_active:true,created_at:new Date(),updated_at:new Date()});users[name]={_id:id,sqlId:id,roles:[role],username:'mysql_test_'+name,isActive:true};}
     costume=await unit.insert('costumes',{name:'Test rental',gender:'unisex',item_kind:'clothing',is_rental_item:true,rental_price:100,rental_daily_price:100,rental_security_deposit:50,created_at:new Date(),updated_at:new Date()});
     await unit.insert('costume_inventory',{costume_id:costume,size:'M',condition:'good',quantity:5});
     concept=await unit.insert('concepts',{name:'Test concept',price:900000,duration_minutes:60,max_people:1,retouch_quota:10,extra_photo_price:70000,costume_count:0,active:true,version:0,created_at:new Date(),updated_at:new Date()});
@@ -196,4 +201,208 @@ test('SePay concept and yearbook deposits confirm their service resources atomic
   request=await db.readSql(u=>u.one('SELECT * FROM payment_requests WHERE order_id=?',[conflictId]));const review=await ingestSePayPayload(receipt(999103,request.reference,Number(request.amount)));
   assert.equal((await db.readSql(u=>u.one('SELECT status FROM sepay_receipts WHERE id=?',[review]))).status,'review');
   assert.equal(Number((await db.readSql(u=>u.one('SELECT COUNT(*) AS count FROM payments WHERE order_id=?',[conflictId]))).count),0);assert.equal(Number((await db.readSql(u=>u.one('SELECT COUNT(*) AS count FROM finance_transactions WHERE order_id=?',[conflictId]))).count),0);
+  for(const id of [conceptId,yearbookId]) {
+    const rows=await db.readSql(u=>u.rows("SELECT * FROM email_outbox WHERE order_id=? AND kind='schedule_confirmed'",[id]));
+    assert.equal(rows.length,1);
+    assert.match(db.readJson(rows[0].payload,{}).message.text,/Test photo|giờ Việt Nam/);
+  }
+  assert.equal((await db.readSql(u=>u.rows("SELECT id FROM email_outbox WHERE order_id=? AND kind='schedule_confirmed'",[conflictId]))).length,0);
+});
+
+const orderNotices=(id,kind)=>db.readSql(u=>u.rows('SELECT * FROM email_outbox WHERE order_id=? AND kind=? ORDER BY id',[id,kind]));
+const serviceReceipt=(id,reference,amount)=>({id,gateway:'MBBank',accountNumber:process.env.PAYMENT_ACCOUNT_NUMBER,content:reference,code:reference,transferAmount:amount,transferType:'in',transactionDate:new Date(Date.now()+25200000).toISOString().slice(0,19).replace('T',' '),referenceCode:'NOTICE-BANK-'+id});
+
+test('concept notices follow full SePay confirmation, effective reschedule and exception cancellation, without webhook replay duplicates',async()=>{
+  const created=await call('/concept-orders',users.owner,conceptBody(50));assert.equal(created.status,201,JSON.stringify(created.body));
+  const id=created.body.data._id,request=await db.readSql(u=>u.one('SELECT * FROM payment_requests WHERE order_id=?',[id]));
+  const half=Math.floor(Number(request.amount)/2);
+  await ingestSePayPayload(serviceReceipt(999201,request.reference,half));
+  assert.equal((await orderNotices(id,'schedule_confirmed')).length,0);
+  const receipt=serviceReceipt(999202,request.reference,Number(request.amount)-half);
+  await ingestSePayPayload(receipt);await ingestSePayPayload(receipt);
+  const confirmations=await orderNotices(id,'schedule_confirmed');assert.equal(confirmations.length,1);
+  let sent=0;
+  await email.processSqlEmail(confirmations[0].id,async message=>{sent++;assert.match(message.text,/Địa điểm: Studio/);assert.match(message.text,/Test photo/);return 'confirmed-notice';});assert.equal(sent,1);
+  const current=(await call('/concept-orders/'+id)).body.data;
+  const body={expectedVersion:current.version,startAt:futureDay(51)+'T10:00:00+07:00'};
+  let changed=await call('/concept-orders/'+id+'/reschedule',users.owner,body,'concept-notice-reschedule');assert.equal(changed.status,200,JSON.stringify(changed.body));
+  assert.equal((await call('/concept-orders/'+id+'/reschedule',users.owner,body,'concept-notice-reschedule')).status,200);
+  const changes=await orderNotices(id,'order_changed');assert.equal(changes.length,1);assert.match(db.readJson(changes[0].payload,{}).message.text,/10:00:00/);
+  const cancel=await call('/concept-orders/'+id+'/exception-cancel',users.admin,{expectedVersion:changed.body.data.version,note:'Không thể thực hiện <script>alert(1)</script>',refundDue:Number(request.amount)},'concept-notice-cancel');assert.equal(cancel.status,200,JSON.stringify(cancel.body));
+  const cancellations=await orderNotices(id,'order_cancelled');assert.equal(cancellations.length,1);
+  const payload=db.readJson(cancellations[0].payload,{}).message;
+  assert.match(payload.text,/Không thể thực hiện/);assert.doesNotMatch(payload.html,/<script>/);assert.match(payload.html,/&lt;script&gt;/);
+  await email.processSqlEmail(changes[0].id,async()=>{sent++;return 'unexpected';});assert.equal(sent,1);
+  await email.processSqlEmail(cancellations[0].id,async()=>{sent++;return 'cancelled-notice';});assert.equal(sent,2);
+});
+
+test('effective rental extension/cancellation notices wait for acceptance and do not repeat on later payments',async()=>{
+  const id=await db.transaction(async u=>{const now=new Date();return u.insert('orders',{service_type:'rental',client_id:users.owner.sqlId,contact_name:'Notice rental',phone:'0901234567',version:0,created_at:now,updated_at:now});});
+  await db.transaction(u=>u.insert('rental_orders',{order_id:id,service_type:'rental',pricing_mode:'period',auto_checkout:0,status:'requested'}));
+  const act=async(by,fields,key)=>{const current=await call('/rentals/'+id);const r=await rentalAction(id,by,{expectedVersion:current.body.data.version,...fields},key);assert.equal(r.status,200,JSON.stringify(r.body));return r.body.data;};
+  let order=await act(users.admin,{action:'quote.propose',lines:[{costumeId:costume,size:'M',quantity:1,unitPrice:100}],receiveDate:futureDay(60),returnDate:futureDay(61),deposit:0,terms:['Điều khoản thuê']});
+  order=await act(users.owner,{action:'quote.accept',quoteVersion:order.quote.version});
+  order=await act(users.admin,{action:'resources.confirm'});
+  assert.equal((await orderNotices(id,'schedule_confirmed')).length,0);
+  order=await act(users.owner,{action:'change.request',kind:'extend',returnDate:futureDay(63),note:'Xin gia hạn'});
+  order=await act(users.admin,{action:'change.propose',finalFee:200,terms:['Đồng ý phí gia hạn']});
+  assert.equal((await orderNotices(id,'order_changed')).length,0);
+  const body={action:'change.accept',expectedVersion:order.version,changeId:order.change._id};
+  for(let n=0;n<2;n++){const r=await rentalAction(id,users.owner,body,'rental-notice-accept');assert.equal(r.status,200,JSON.stringify(r.body));}
+  const changes=await orderNotices(id,'order_changed');assert.equal(changes.length,1);assert.match(db.readJson(changes[0].payload,{}).message.text,/Ngày nhận:|Ngày trả:/);
+  await act(users.admin,{action:'payment.record',kind:'balance',amount:1,method:'cash',reference:'notice-after-change-payment'});
+  assert.equal((await orderNotices(id,'order_changed')).length,1);
+  await act(users.owner,{action:'change.request',kind:'cancel',note:'Không còn nhu cầu thuê'});
+  order=await act(users.admin,{action:'change.propose',finalFee:0,terms:['Hủy theo thỏa thuận']});
+  assert.equal((await orderNotices(id,'order_cancelled')).length,0);
+  await act(users.owner,{action:'change.accept',changeId:order.change._id});
+  assert.equal((await orderNotices(id,'order_cancelled')).length,1);
+});
+
+test('concept deposit expiry and unverified-recipient gates apply to the new notices',async()=>{
+  let r=await call('/concept-orders',users.owner,conceptBody(54));assert.equal(r.status,201,JSON.stringify(r.body));const expiredId=r.body.data._id;
+  await db.transaction(u=>u.update('concept_orders','order_id',expiredId,{reservation_expires_at:new Date(Date.now()-1000)}));
+  await conceptApi.expireConceptOrdersSql();
+  const expired=await orderNotices(expiredId,'order_cancelled');assert.equal(expired.length,1);assert.match(db.readJson(expired[0].payload,{}).message.text,/hết hạn|Hết thời hạn/);
+  await conceptApi.expireConceptOrdersSql();assert.equal((await orderNotices(expiredId,'order_cancelled')).length,1);
+  r=await call('/concept-orders',users.other,conceptBody(55));assert.equal(r.status,201,JSON.stringify(r.body));const id=r.body.data._id;
+  const request=await db.readSql(u=>u.one('SELECT * FROM payment_requests WHERE order_id=?',[id]));
+  await ingestSePayPayload(serviceReceipt(999203,request.reference,Number(request.amount)));
+  assert.equal((await orderNotices(id,'schedule_confirmed')).length,0);
+});
+
+// Exercise the development opt-in against an isolated server identity, never .env.
+async function withPaymentSimulation(work) {
+  const env = {
+    NODE_ENV: 'development', EMAIL_ENABLED: 'false', SEPAY_DEMO_UI: 'true',
+    SEPAY_TEST_ON_MAIN_DB: 'true', SEPAY_TEST_ON_MYSQL: db.sqlIdentity().fingerprint,
+  };
+  const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  try { await work(); }
+  finally { for (const [key,value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  } }
+}
+const simulatePayment = (reference, user = users.owner, key = 'simulation-retry-0001') =>
+  call('/api/payments/sepay/sandbox/simulate', user, { reference }, key);
+
+test('payment simulation requires the development flag, sandbox identity, disabled email and current owner/admin', async () => {
+  await withPaymentSimulation(async () => {
+    const r = await call('/concept-orders', users.owner, conceptBody(81));
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const payment = r.body.data.paymentRequests[0];
+    assert.equal(payment.demoSimulation, true);
+    const switches = {
+      SEPAY_DEMO_UI: 'false', NODE_ENV: 'production', SEPAY_MODE: 'live',
+      SEPAY_TEST_ON_MYSQL: 'wrong-database', EMAIL_ENABLED: 'true',
+    };
+    const {paymentDto} = require('../src/mysql/payments');
+    const request = await db.readSql(u => u.one('SELECT * FROM payment_requests WHERE order_id=?', [r.body.data._id]));
+    for (const [key,value] of Object.entries(switches)) {
+      const prior = process.env[key]; process.env[key] = value;
+      try {
+        assert.equal(paymentDto(request).demoSimulation, false, key);
+        assert.equal((await simulatePayment(payment.reference)).status, 404, key);
+      } finally { process.env[key] = prior; }
+    }
+    assert.equal((await simulatePayment(payment.reference, null)).status, 401);
+    assert.equal((await simulatePayment(payment.reference, users.other)).status, 404);
+    assert.equal((await simulatePayment(payment.reference, users.photo)).status, 403);
+    const sale = await db.transaction(async u => {
+      const id = await u.insert('users', {role_id:7, username:'simulation_sale', password_hash:'unused', is_active:true, created_at:new Date(), updated_at:new Date()});
+      return {_id:id};
+    });
+    assert.equal((await simulatePayment(payment.reference, sale)).status, 403);
+    const saleView = await call('/concept-orders/' + r.body.data._id, sale);
+    assert.equal(saleView.body.data.paymentRequests[0].demoSimulation, false);
+    assert.equal((await simulatePayment('CONCbad')).status, 400);
+    assert.equal((await simulatePayment(payment.reference, users.owner, 'short')).status, 400);
+    await db.transaction(u => u.execute('UPDATE users SET is_active=0 WHERE id=?', [users.owner.sqlId]));
+    try { assert.equal((await simulatePayment(payment.reference)).status, 401); }
+    finally { await db.transaction(u => u.execute('UPDATE users SET is_active=1 WHERE id=?', [users.owner.sqlId])); }
+    assert.equal((await simulatePayment(payment.reference, users.admin)).status, 200);
+    assert.equal((await orderNotices(r.body.data._id, 'schedule_confirmed')).length, 0);
+  });
+});
+
+test('simulation fills only the outstanding deposit once under concurrent retries and unlocks the concept balance', async () => {
+  await withPaymentSimulation(async () => {
+    const r = await call('/concept-orders', users.owner, conceptBody(82));
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const id = r.body.data._id, payment = r.body.data.paymentRequests[0];
+    await ingestSePayPayload(serviceReceipt(999301, payment.reference, 100000));
+    const results = await Promise.all([simulatePayment(payment.reference), simulatePayment(payment.reference)]);
+    for (const result of results) assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal((await simulatePayment(payment.reference)).status, 200);
+    assert.equal((await simulatePayment(payment.reference, users.owner, 'different-key-0001')).status, 409);
+    const payments = await db.readSql(u => u.rows('SELECT amount,provider_receipt_id FROM payments WHERE order_id=? ORDER BY id', [id]));
+    assert.deepEqual(payments.map(p => Number(p.amount)), [100000,170000]);
+    assert.equal((await db.readSql(u => u.rows('SELECT id FROM finance_transactions WHERE order_id=?', [id]))).length, 2);
+    assert.equal((await db.readSql(u => u.one('SELECT status FROM concept_orders WHERE order_id=?', [id]))).status, 'confirmed');
+    assert.ok(await db.readSql(u => u.one('SELECT id FROM schedules WHERE order_id=?', [id])));
+    const audit = await db.readSql(u => u.rows("SELECT * FROM order_events WHERE order_id=? AND action='payment.simulate'", [id]));
+    assert.equal(audit.length, 1); assert.equal(String(audit[0].actor_id), users.owner.sqlId);
+    assert.match(audit[0].message, /không chuyển tiền thật/);
+    // Complete the shoot through the existing command so its balance QR becomes payable.
+    await db.transaction(u => u.execute('UPDATE concept_orders SET start_at=?,end_at=? WHERE order_id=?', [new Date(Date.now()-3600000),new Date(),id]));
+    const order = await call('/concept-orders/' + id);
+    const shot = await call('/concept-orders/' + id + '/shot', users.admin, {expectedVersion:order.body.data.version});
+    assert.equal(shot.status, 200, JSON.stringify(shot.body));
+    const balance = shot.body.data.paymentRequests.find(p => p.kind === 'balance');
+    assert.equal((await simulatePayment(balance.reference, users.owner, 'concept-balance-0001')).status, 200);
+    assert.equal((await call('/concept-orders/' + id)).body.data.netReceived, 900000);
+    assert.equal((await orderNotices(id,'schedule_confirmed')).length, 0);
+  });
+});
+
+test('simulation preserves rental deposit and virtual balance gates', async () => {
+  await withPaymentSimulation(async () => {
+    const created = await call('/rentals', users.other, rentalBody(84));
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const id = created.body.data._id, ref = created.body.data.depositPayment.reference;
+    assert.equal((await simulatePayment(ref.replace('RENT','RENB'), users.other)).status, 409);
+    assert.equal((await simulatePayment(ref, users.other)).status, 200);
+    let order = (await call('/rentals/' + id, users.other)).body.data;
+    assert.equal(order.status, 'confirmed'); assert.equal(order.payment.netReceived, 90);
+    assert.equal(order.readyForHandover, false);
+    assert.equal((await simulatePayment(order.balancePayment.reference, users.other)).status, 200);
+    assert.equal((await simulatePayment(order.balancePayment.reference, users.other)).status, 200);
+    order = (await call('/rentals/' + id, users.other)).body.data;
+    assert.equal(order.payment.netReceived, 300); assert.equal(order.payment.due, 0);
+    assert.equal((await db.readSql(u => u.rows('SELECT id FROM payments WHERE order_id=?',[id]))).length, 2);
+  });
+});
+
+test('simulation confirms an approved yearbook and rejects expired or conflicting confirmations without partial writes', async () => {
+  await withPaymentSimulation(async () => {
+    const now = new Date();
+    const pkg = await db.transaction(u => u.insert('yearbook_packages',{name:'Simulation yearbook',price_per_member:100000,deposit_percent:30,deposit_hold_hours:24,delivery_days:14,students_per_crew:50,details:'{}',details_version:0,created_at:now,updated_at:now}));
+    const created = await call('/api/bookings', users.owner, {packageId:pkg,members:2,contactName:'Đại diện kiểm thử',phone:'0901234567',className:'12T',school:'Trường kiểm thử',startAt:futureDay(83)+'T09:00:00+07:00',endAt:futureDay(83)+'T11:00:00+07:00',location:'Studio',students:[],packageAgreement:{accepted:true,pricePerMember:100000,depositPercent:30,holdHours:24,detailsVersion:0,updatedAt:now.toISOString()}});
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const id = created.body.data._id, current = await call('/api/bookings/'+id+'/workflow', users.admin);
+    assert.equal((await call('/api/bookings/'+id+'/workflow/actions',users.admin,{action:'photographer.assign',expectedVersion:current.body.data.workflow.version,photographerIds:[photographer.sqlId]})).status, 200);
+    const approval = await fetch(base+'/api/bookings/'+id+'/review',{method:'PATCH',headers:{Authorization:'Bearer '+token(users.admin),'Content-Type':'application/json'},body:JSON.stringify({status:'approved',note:'Test simulation'})});
+    assert.equal(approval.status, 200, await approval.text());
+    const payment = await db.readSql(u => u.one('SELECT reference FROM payment_requests WHERE order_id=?', [id]));
+    assert.equal((await simulatePayment(payment.reference)).status, 200);
+    const confirmed = await db.readSql(u => u.one('SELECT lifecycle,class_id FROM yearbook_orders WHERE order_id=?', [id]));
+    assert.equal(confirmed.lifecycle, 'confirmed'); assert.ok(confirmed.class_id);
+    assert.ok(await db.readSql(u => u.one('SELECT id FROM schedules WHERE order_id=?', [id])));
+    const pending = await call('/concept-orders', users.owner, conceptBody(86));
+    assert.equal(pending.status, 201, JSON.stringify(pending.body));
+    const pendingId = pending.body.data._id, ref = pending.body.data.paymentRequests[0].reference;
+    await db.transaction(u => u.execute('UPDATE payment_requests SET expires_at=? WHERE order_id=?', [new Date(Date.now()-1000),pendingId]));
+    assert.equal((await simulatePayment(ref)).status, 409);
+    await db.transaction(async u => {
+      await u.execute('UPDATE payment_requests SET expires_at=? WHERE order_id=?', [new Date(Date.now()+600000),pendingId]);
+      const start = new Date(futureDay(86)+'T09:00:00+07:00');
+      const schedule = await u.insert('schedules',{class_id:confirmed.class_id,shoot_date:futureDay(86),start_at:start,end_at:new Date(+start+3600000),status:'confirmed',created_at:now,updated_at:now});
+      await u.execute('INSERT INTO schedule_crew (schedule_id,user_id,role) VALUES (?,?,?)',[schedule,photographer.sqlId,'lead']);
+    });
+    assert.equal((await simulatePayment(ref)).status, 409);
+    for (const table of ['payments','finance_transactions','sepay_receipts'])
+      assert.equal((await db.readSql(u => u.rows('SELECT id FROM '+table+' WHERE order_id=?',[pendingId]))).length, 0, table);
+    assert.equal((await db.readSql(u => u.one('SELECT status FROM concept_orders WHERE order_id=?',[pendingId]))).status, 'awaiting_deposit');
+  });
 });

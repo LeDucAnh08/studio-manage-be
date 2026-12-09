@@ -39,6 +39,7 @@ import {
 } from './yearbookResources';
 import { preflightDriveDelivery, publishDriveDelivery } from './albums';
 import { preflightDeliveryPhotos, publishLocalDelivery } from './deliveries';
+import { enqueueServiceEmail, enqueueOrderStateEmail } from './email';
 
 function requireState(ok: unknown, message: string, status = 409): asserts ok {
   if (!ok) throw new SqlProblem(status, message);
@@ -326,6 +327,7 @@ async function publishYearbookDelivery(unit: SqlUnit, row: YearbookRow, body: an
     accepted_at: null,
     accepted_delivery_version: null,
   });
+  await enqueueServiceEmail(unit, row.id, 'photos_delivered', version);
 }
 export async function runYearbookAction(
   orderValue: string,
@@ -482,6 +484,7 @@ export async function runYearbookAction(
             expiresAt: expires,
             reference: 'YUME' + randomBytes(8).toString('hex').toUpperCase(),
           });
+        await enqueueServiceEmail(unit, row.id, 'service_approved');
         break;
       }
       case 'photographer.assign': {
@@ -526,6 +529,10 @@ export async function runYearbookAction(
             ['pending', 'confirmed'].includes(schedule.status),
             'Lịch đã kết thúc hoặc hủy.',
           );
+          const previousCrew = await unit.rows(
+            "SELECT user_id,role FROM schedule_crew WHERE schedule_id=? ORDER BY CASE role WHEN 'lead' THEN 0 ELSE 1 END,user_id",
+            [schedule.id],
+          );
           await unit.execute('DELETE FROM schedule_crew WHERE schedule_id=?', [schedule.id]);
           for (const [index, id] of team.entries())
             await unit.execute(
@@ -533,6 +540,22 @@ export async function runYearbookAction(
               [schedule.id, id, index === 0 ? 'lead' : 'support'],
             );
           await saveYearbookCrew(unit, row, team, 'resource', 'confirmed', range.start, range.end);
+          if (
+            schedule.status === 'confirmed' &&
+            JSON.stringify(
+              previousCrew.map((person) => `${person.role}:${person.user_id}`).sort(),
+            ) !==
+              JSON.stringify(
+                team.map((id, index) => `${index === 0 ? 'lead' : 'support'}:${id}`).sort(),
+              )
+          )
+            await enqueueOrderStateEmail(
+              unit,
+              row.id,
+              'order_changed',
+              `crew:${row.version + 1}`,
+              'Studio đã cập nhật ekip phụ trách lịch chụp.',
+            );
         }
         break;
       }
@@ -888,6 +911,13 @@ export async function runYearbookAction(
           accepted_by: user.sqlId,
           accepted_at: new Date(),
         });
+        await enqueueOrderStateEmail(
+          unit,
+          row.id,
+          change.kind === 'cancel' ? 'order_cancelled' : 'order_changed',
+          `change:${change.id}`,
+          change.note || 'Thay đổi đã được hai bên đồng ý và áp dụng.',
+        );
         break;
       }
       case 'change.decline':
@@ -1033,6 +1063,13 @@ export async function expireYearbookBookings(now = new Date()) {
       if (row.workflow_created_at)
         await yearbookEvent(unit, row, held ? 'package.expire' : 'booking.expire', reason);
       await advanceVersion(unit, row.id, row.version);
+      await enqueueOrderStateEmail(
+        unit,
+        row.id,
+        'order_cancelled',
+        `expiry:${row.version + 1}`,
+        reason,
+      );
       return true;
     }, true);
     if (changed) count++;

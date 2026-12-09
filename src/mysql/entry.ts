@@ -5,14 +5,14 @@ import { ensureDeliveryStorage } from './albumTransport';
 import { paymentProviderConfig } from './payments';
 import { sqlMaintenance } from './worker';
 import { replayWebhookJournal } from './sepay';
+import { sqlEmailConfig } from './email';
 
 const app = createSqlApp();
 async function start() {
   const identity = await initializeSql();
   if (process.env.MYSQL_PRIMARY_FINGERPRINT !== identity.fingerprint)
     throw new Error('MYSQL_PRIMARY_FINGERPRINT must match the explicitly selected MySQL database');
-  if (process.env.EMAIL_ENABLED === 'true')
-    throw new Error('MySQL cutover requires the approved EMAIL_ENABLED=false setting');
+  sqlEmailConfig();
   // Maintenance ingress must work before the source runtime row is imported.
   if (process.env.MYSQL_MAINTENANCE_MODE !== 'true') await initializeSqlRuntime();
   await ensureDeliveryStorage();

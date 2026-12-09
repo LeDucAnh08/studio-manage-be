@@ -8,6 +8,7 @@ import { normalizeUsername, trimmedText } from '../utils/input';
 import { sendResponse } from '../utils/response';
 import { authRateLimit } from '../middleware/authRateLimit';
 import { requireClientPortal } from '../middleware/featureFlags';
+import { requestSqlEmailVerification } from './email';
 
 type UserRow = {
   id: string;
@@ -271,8 +272,12 @@ export function accountsRoutes() {
     requireClientPortal,
     sqlProtect,
     roles(6),
-    handle(async (_req, _res) => {
-      throw new SqlProblem(503, 'Tính năng email tạm chưa khả dụng.');
+    authRateLimit,
+    handle(async (req, res) => {
+      const result = await transaction((unit) =>
+        requestSqlEmailVerification(unit, actor(req).sqlId, req.body.email),
+      );
+      sendResponse(res, 202, true, 'Đã tiếp nhận yêu cầu xác minh email.', result);
     }),
   );
   auth.post(

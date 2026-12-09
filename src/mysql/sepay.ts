@@ -13,7 +13,12 @@ import {
   sqlIdentity,
   type SqlUnit,
 } from './database';
-import { paymentProviderConfig, postPayment } from './payments';
+import {
+  paymentDto,
+  paymentProviderConfig,
+  paymentSimulationEnabled,
+  postPayment,
+} from './payments';
 import {
   loadConceptOrder,
   confirmConceptOrder,
@@ -27,11 +32,12 @@ import {
   netRental,
   rentalCharge,
   rentalEvent,
+  rentalDto,
   calendarDay,
   DAY,
 } from './rentalStore';
 import { confirmYearbookOrder } from './yearbookResources';
-import { applySqlPrintReceipt } from './printOrders';
+import { applySqlPrintReceipt, sqlPrintPaymentDto } from './printOrders';
 import { sqlProtect, lockActor } from './accounts';
 import { actor, handle, roles, type SqlActor } from './http';
 import { text } from './catalog';
@@ -109,9 +115,7 @@ export function parseSePayPayload(input: unknown) {
 type BankData = ReturnType<typeof parseSePayPayload>;
 const referenceFrom = (content: string, code?: string) => {
   const matches = [
-    ...new Set(
-      content.toUpperCase().match(/\b(?:YUME|RENT|RENB|CONC|PRIN)[A-F0-9]{16}\b/g) || [],
-    ),
+    ...new Set(content.toUpperCase().match(/\b(?:YUME|RENT|RENB|CONC|PRIN)[A-F0-9]{16}\b/g) || []),
   ];
   return matches.length === 1 && (!code || code.toUpperCase() === matches[0]) ? matches[0] : null;
 };
@@ -651,8 +655,118 @@ async function receiptDto(unit: SqlUnit, row: any) {
 }
 export function paymentRoutes() {
   const router = Router();
-  router.post('/sepay/sandbox/simulate', (_req, res) =>
-    sendResponse(res, 404, false, 'Không có chức năng này.'),
+  router.post(
+    '/sepay/sandbox/simulate',
+    (_req, res, next) => {
+      if (!paymentSimulationEnabled()) {
+        sendResponse(res, 404, false, 'Không có chức năng này.');
+        return;
+      }
+      next();
+    },
+    sqlProtect,
+    roles(0, 1, 6),
+    jsonBody({ limit: '2kb' }),
+    handle(async (req, res) => {
+      const reference = req.body?.reference,
+        key = req.get('Idempotency-Key');
+      if (
+        typeof reference !== 'string' ||
+        !/^(?:RENT|RENB|YUME|CONC|PRIN)[A-F0-9]{16}$/.test(reference) ||
+        !key ||
+        !/^[a-zA-Z0-9_-]{8,128}$/.test(key)
+      )
+        throw new SqlProblem(400, 'Mã thanh toán hoặc khóa gửi không hợp lệ.');
+      const result = await transaction(async (unit) => {
+        if (!paymentSimulationEnabled()) throw new SqlProblem(404, 'Không có chức năng này.');
+        const by = await lockActor(unit, actor(req), [0, 1, 6]),
+          print = reference.startsWith('PRIN'),
+          request = print
+            ? await unit.one(
+                "SELECT p.*,o.client_id FROM print_payments p JOIN print_orders o ON o.id=p.print_order_id WHERE p.reference=? AND p.kind='payment' FOR UPDATE",
+                [reference],
+              )
+            : await unit.one(
+                'SELECT r.*,o.client_id,o.service_type FROM payment_requests r JOIN orders o ON o.id=r.order_id WHERE r.reference=? FOR UPDATE',
+                [reference.replace(/^RENB/, 'RENT')],
+              );
+        if (!request || (by.roles.includes(6) && String(request.client_id) !== by.sqlId))
+          throw new SqlProblem(404, 'Không tìm thấy thanh toán thử của bạn.');
+        const hash = createHash('sha256')
+            .update(`${sqlIdentity().fingerprint}:${by.sqlId}:${reference}:${key}`)
+            .digest('hex'),
+          bankReference = 'LOCAL-UI-' + hash.slice(0, 40),
+          prior = await unit.one(
+            "SELECT * FROM sepay_receipts WHERE mode='sandbox' AND bank_reference=? FOR UPDATE",
+            [bankReference],
+          );
+        if (prior) return { status: prior.status };
+        let payment;
+        if (print) payment = await sqlPrintPaymentDto(unit, request);
+        else if (request.service_type === 'rental') {
+          const order = await loadRental(unit, String(request.order_id), by, true),
+            dto = await rentalDto(unit, order, by);
+          payment = reference.startsWith('RENB') ? dto.balancePayment : dto.depositPayment;
+        } else {
+          const received = await unit.one<{ amount: string }>(
+            "SELECT COALESCE(SUM(amount),0) AS amount FROM payments WHERE request_id=? AND kind<>'refund'",
+            [request.id],
+          );
+          payment = paymentDto(request, integer(received!.amount));
+        }
+        if (!payment || payment.status !== 'pending' || payment.amount <= 0)
+          throw new SqlProblem(409, 'Phiên thanh toán không còn hiệu lực. Hãy tải lại hồ sơ.');
+        const config = paymentProviderConfig(),
+          now = new Date(),
+          id = await unit.insert('sepay_receipts', {
+            mode: 'sandbox',
+            provider_transaction_id: bankReference,
+            bank_reference: bankReference,
+            gateway: config.bankGateway,
+            account_number: config.accountNumber,
+            content: reference,
+            code: reference,
+            amount: payment.amount,
+            direction: 'in',
+            transaction_at: now,
+            status: 'pending',
+            has_conflict: false,
+            payload_hash: hash,
+            created_at: now,
+            updated_at: now,
+          }),
+          receipt = await unit.one('SELECT * FROM sepay_receipts WHERE id=?', [id]);
+        // Use the same atomic money/resource gates as a provider receipt. A failed
+        // confirmation rolls back the simulation so it cannot leave partial credit.
+        await applyReceipt(unit, receipt);
+        const saved = await unit.one('SELECT status,reason FROM sepay_receipts WHERE id=?', [id]);
+        if (saved?.status !== 'applied')
+          throw new SqlProblem(409, saved?.reason || 'Đơn chưa đủ điều kiện thanh toán.');
+        if (print)
+          await unit.insert('print_order_status_history', {
+            print_order_id: request.print_order_id,
+            old_status: 'paid',
+            new_status: 'paid',
+            updated_by: by.sqlId,
+            updated_by_name: by.name || by.username,
+            note: `Giả lập thanh toán development — không chuyển tiền thật (${bankReference}).`,
+            tracking_code: '',
+            at: now,
+          });
+        else
+          await unit.insert('order_events', {
+            order_id: request.order_id,
+            actor_id: by.sqlId,
+            source: 'workflow',
+            action: 'payment.simulate',
+            message: `Giả lập thanh toán development — không chuyển tiền thật (${bankReference}).`,
+            audience: 'client',
+            occurred_at: now,
+          });
+        return { status: saved.status };
+      }, true);
+      sendResponse(res, 200, true, 'Đã giả lập thanh toán; không chuyển tiền thật.', result);
+    }),
   );
   router.post(
     '/sepay/webhook',

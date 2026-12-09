@@ -74,6 +74,21 @@ export function paymentProviderConfig() {
   return config;
 }
 
+export function paymentSimulationEnabled() {
+  if (
+    process.env.SEPAY_DEMO_UI !== 'true' ||
+    process.env.NODE_ENV !== 'development' ||
+    process.env.EMAIL_ENABLED !== 'false' ||
+    process.env.MYSQL_MAINTENANCE_MODE === 'true'
+  )
+    return false;
+  try {
+    return paymentProviderConfig().mode === 'sandbox';
+  } catch {
+    return false;
+  }
+}
+
 export async function createPaymentRequest(
   unit: SqlUnit,
   input: {
@@ -172,7 +187,7 @@ export function paymentDto(row: Record<string, any>, received = 0) {
     accountName: row.account_name,
     qrUrl,
     downloadUrl: qrUrl ? qrUrl + '&download=true' : null,
-    demoSimulation: false,
+    demoSimulation: status === 'pending' && row.mode === 'sandbox' && paymentSimulationEnabled(),
   };
 }
 

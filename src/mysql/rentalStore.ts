@@ -3,6 +3,7 @@ import { SqlProblem, integer, json, readJson, type SqlUnit } from './database';
 import type { SqlActor } from './http';
 import { paymentRequestsForOrder, paymentDto } from './payments';
 import { rentalViewStatuses, getRentalStage } from '../services/rentalStages';
+import { enqueueOrderStateEmail } from './email';
 
 export { rentalViewStatuses };
 export const DAY = 86400000;
@@ -689,6 +690,17 @@ async function saveQuote(unit: SqlUnit, orderId: string, quote: any, current: bo
 }
 export async function saveRental(unit: SqlUnit, order: any) {
   const id = order._sqlId;
+  const previous =
+    process.env.EMAIL_ENABLED === 'true'
+      ? await unit.one('SELECT status FROM rental_orders WHERE order_id=?', [id])
+      : null;
+  const priorChange =
+    previous && order.change?.status === 'applied' && order.change._sqlId
+      ? await unit.one('SELECT status FROM order_changes WHERE id=? AND order_id=?', [
+          order.change._sqlId,
+          id,
+        ])
+      : null;
   await unit.update('orders', 'id', id, {
     version: order.version,
     contact_name: order.contactName,
@@ -836,6 +848,32 @@ export async function saveRental(unit: SqlUnit, order: any) {
           status: order.status === 'awaiting_deposit' ? 'held' : 'confirmed',
           expires_at: order.reservation?.expiresAt || null,
         });
+  if (previous) {
+    if (['cancelled', 'expired'].includes(order.status) && previous.status !== order.status)
+      await enqueueOrderStateEmail(
+        unit,
+        id,
+        'order_cancelled',
+        `${order.status}:${order.version}`,
+        order.reservationIssue ||
+          order.change?.note ||
+          (order.status === 'expired'
+            ? 'Hết thời hạn đặt cọc; giữ hàng đã được giải phóng.'
+            : 'Yêu cầu hủy đã được áp dụng.'),
+      );
+    else if (
+      order.change?.status === 'applied' &&
+      order.change.kind === 'extend' &&
+      priorChange?.status !== 'applied'
+    )
+      await enqueueOrderStateEmail(
+        unit,
+        id,
+        'order_changed',
+        `change:${order.change._sqlId}`,
+        order.change.note || 'Gia hạn thuê trang phục đã được đồng ý và áp dụng.',
+      );
+  }
 }
 export async function confirmRentalOrder(unit: SqlUnit, order: any) {
   if (

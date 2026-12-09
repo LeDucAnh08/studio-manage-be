@@ -27,6 +27,7 @@ import {
 } from './albumTransport';
 import { preflightDeliveryPhotos, publishLocalDelivery } from './deliveries';
 import { createPaymentRequest } from './payments';
+import { enqueueServiceEmail } from './email';
 import { createRateLimit } from '../middleware/authRateLimit';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -841,6 +842,7 @@ export async function executeAlbumCommand(
         );
       a.delivery_version = version;
       a.status = 'delivered';
+      await enqueueServiceEmail(unit, access.orderId, 'photos_delivered', version);
       await unit.execute(
         "UPDATE revision_requests SET status='resolved',resolved_at=UTC_TIMESTAMP(3) WHERE order_id=? AND kind='paid' AND status='processing'",
         [access.orderId],

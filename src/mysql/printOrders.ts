@@ -16,7 +16,7 @@ import { lockActor, sqlProtect } from './accounts';
 import { actor, handle, roles, type SqlActor } from './http';
 import { sendResponse } from '../utils/response';
 import { deliveryFile, readDriveImage, type DriveImage } from './albumTransport';
-import { paymentProviderConfig } from './payments';
+import { paymentProviderConfig, paymentSimulationEnabled } from './payments';
 import { loadSqlPrintCatalogLookup } from './printCatalog';
 import { yearbookQuote } from './yearbookStore';
 import { calculatePrintQuote, type QuoteItemInput } from '../services/printPricing';
@@ -72,7 +72,7 @@ function wrapQuoteError<T>(work: () => T): T {
   }
 }
 
-async function sqlPrintPaymentDto(unit: SqlUnit, row: Record<string, any>) {
+export async function sqlPrintPaymentDto(unit: SqlUnit, row: Record<string, any>) {
   let active = false;
   let sandboxUi = false;
   try {
@@ -82,10 +82,7 @@ async function sqlPrintPaymentDto(unit: SqlUnit, row: Record<string, any>) {
       cfg.bankCode === row.bank_code &&
       cfg.accountNumber === row.account_number &&
       cfg.bankGateway === row.bank_gateway;
-    sandboxUi =
-      process.env.SEPAY_DEMO_UI === 'true' &&
-      process.env.NODE_ENV === 'development' &&
-      cfg.mode === 'sandbox';
+    sandboxUi = paymentSimulationEnabled();
   } catch {
     /* disabled or rotated */
   }
@@ -114,7 +111,7 @@ async function sqlPrintPaymentDto(unit: SqlUnit, row: Record<string, any>) {
     expiresAt: row.expires_at,
     paidAt: row.paid_at,
     status,
-    demoSimulation: sandboxUi,
+    demoSimulation: status === 'pending' && sandboxUi,
     qrUrl:
       status === 'pending' && row.bank_code && row.account_number
         ? `https://vietqr.app/img?${new URLSearchParams({
@@ -490,6 +487,8 @@ async function sqlPrintOrderDto(unit: SqlUnit, order: Record<string, any>, a: Sq
   );
 
   const mappedPayments = await Promise.all(payments.map((p) => sqlPrintPaymentDto(unit, p)));
+  for (const payment of mappedPayments)
+    payment.demoSimulation = payment.demoSimulation && (ownerMatch || isAdmin(a));
   const activePayment =
     mappedPayments.find((p) => p.kind === 'payment' && p.status === 'pending') || null;
   const status = order.status as keyof typeof PRINT_STATUS_LABELS;

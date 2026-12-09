@@ -9,7 +9,7 @@ const jwt=require('jsonwebtoken');
 const sharp=require('sharp');
 require('ts-node/register/transpile-only');
 const db=require('../src/mysql/database');
-const {applyFreshSchema}=require('../src/mysql/migrations');
+const {applyFreshSchema,upgradeEmailSchema}=require('../src/mysql/migrations');
 const {albumRoutes,sharedAlbumRoutes,executeAlbumCommand,publishDriveDelivery}=require('../src/mysql/albums');
 const {deliveryRoutes}=require('../src/mysql/deliveries');
 const {sqlError}=require('../src/mysql/http');
@@ -108,6 +108,32 @@ test('yearbook delivery rejects per-photo feedback for customer and crew without
 });
 
 const {test:jobTest}=require('node:test');
+test('concept photographer delivery queues one email per committed immutable version',async()=>{
+  await db.readSql(upgradeEmailSchema);
+  await db.readSql(upgradeEmailSchema);
+  await db.transaction(u=>u.update('users','id',users.owner.sqlId,{email:'owner@example.test',email_verified_at:new Date()}));
+  Object.assign(process.env,{EMAIL_ENABLED:'true',EMAIL_MODE:'test',EMAIL_FROM:'Studio <notify@example.test>',EMAIL_PUBLIC_URL:'http://localhost:4001',NODE_ENV:'test'});
+  try {
+    const file=await db.readSql(async u=>{
+      const row=await u.one('SELECT i.uploaded_file_id FROM delivery_items i JOIN deliveries d ON d.id=i.delivery_id WHERE d.order_id=? AND i.uploaded_file_id IS NOT NULL LIMIT 1',[orders.concept]);
+      return u.external('uploaded_delivery_files',row.uploaded_file_id);
+    });
+    const album=(await call('/concept/'+orders.concept+'/album',users.photo)).body.data;
+    const body={expectedVersion:album.version,deliveryPhotoIds:[file]};
+    const delivered=await command('concept','deliver',body,'email-delivery-concept-1',users.photo);
+    await command('concept','deliver',body,'email-delivery-concept-1',users.photo);
+    let rows=await db.readSql(u=>u.rows("SELECT * FROM email_outbox WHERE order_id=? AND kind='photos_delivered'",[orders.concept]));
+    assert.equal(rows.length,1);
+    const payload=db.readJson(rows[0].payload,{});
+    assert.equal(payload.deliveryVersion,delivered.deliveryVersion);
+    assert.deepEqual(payload.message.to,['owner@example.test']);
+    assert.match(payload.message.text,new RegExp('/account/concept-orders/'+orders.concept+'/delivery'));
+    assert.doesNotMatch(payload.message.text,/token=|drive.google/);
+    await assert.rejects(command('concept','deliver',{expectedVersion:delivered.version,deliveryPhotoIds:[file]},'email-delivery-wrong-owner',users.other),e=>e.status===404||e.status===403);
+    rows=await db.readSql(u=>u.rows("SELECT id FROM email_outbox WHERE order_id=?",[orders.concept]));
+    assert.equal(rows.length,1);
+  } finally {process.env.EMAIL_ENABLED='false';}
+});
 jobTest('SQL durable album operation commits snapshot/success together and rechecks revoked actor',async()=>{
   Object.assign(process.env,{BACKGROUND_JOBS_MODE:'bullmq',REDIS_URL:'redis://127.0.0.1:6386'});await jobs.initializeSqlRuntime();
   const closed=await db.readSql(u=>u.one('SELECT version FROM albums WHERE order_id=?',[orders.yearbook]));await command('yearbook','reopen',{expectedVersion:closed.version});
@@ -138,12 +164,33 @@ jobTest('real BullMQ dispatch on isolated Redis 6386 completes the durable SQL o
     const stored=await db.readSql(u=>u.one('SELECT status,active FROM background_operations WHERE id=?',[operation.id]));assert.equal(stored.status,'succeeded');assert.equal(Number(stored.active),0);
     assert.equal((await db.readSql(u=>u.one('SELECT version FROM albums WHERE order_id=?',[orders.yearbook]))).version,current.version+1);
     const {spawn}=require('node:child_process');
-    const child=spawn(process.execPath,['dist/workers/main.js'],{cwd:path.join(root,'backend'),env:{...process.env,DB_ENGINE:'mysql',MYSQL_PRIMARY_FINGERPRINT:db.sqlIdentity().fingerprint},windowsHide:true,stdio:['ignore','pipe','pipe','ipc']});
+    process.env.EMAIL_ENABLED='true';
+    try {await db.transaction(u=>require('../src/mysql/email').enqueueOrderStateEmail(u,orders.concept,'order_changed','worker-notice-check','Thay đổi đã có hiệu lực.'));}
+    finally {process.env.EMAIL_ENABLED='false';}
+    const child=spawn(process.execPath,['dist/workers/main.js'],{cwd:path.join(root,'backend'),env:{...process.env,EMAIL_ENABLED:'true',DB_ENGINE:'mysql',MYSQL_PRIMARY_FINGERPRINT:db.sqlIdentity().fingerprint},windowsHide:true,stdio:['ignore','pipe','pipe','ipc']});
     let logs='';child.stdout.on('data',chunk=>{logs+=chunk;});child.stderr.on('data',chunk=>{logs+=chunk;});
     try{
       for(let index=0;index<60;index++){const runtime=await db.readSql(u=>u.one('SELECT worker_pid FROM job_runtime WHERE id=?',['background-jobs']));if(Number(runtime.worker_pid)===child.pid)break;await new Promise(resolve=>setTimeout(resolve,100));}
       assert.equal(Number((await db.readSql(u=>u.one('SELECT worker_pid FROM job_runtime WHERE id=?',['background-jobs']))).worker_pid),child.pid,'Full SQL worker did not heartbeat');
+      let email;
+      for(let index=0;index<100;index++){
+        email=await db.readSql(u=>u.one("SELECT * FROM email_outbox WHERE order_id=? AND kind='photos_delivered'",[orders.concept]));
+        if(email.status==='sent')break;
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.equal(email.status,'sent','Full SQL email worker did not dispatch: '+logs);
+      assert.match(email.provider_id,/^test-/);
+      const queued=await jobs.sqlQueue('email').getJob('mysql-email-'+email.id);
+      assert.deepEqual(queued.data,{schemaVersion:2,namespace:config.namespace,emailId:String(email.id)});
+      let changed;
+      for(let index=0;index<100;index++){
+        changed=await db.readSql(u=>u.one("SELECT * FROM email_outbox WHERE order_id=? AND kind='order_changed'",[orders.concept]));
+        if(changed.status==='sent')break;
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.equal(changed.status,'sent','Full SQL worker did not dispatch new order notice: '+logs);
+      assert.match(changed.provider_id,/^test-/);
       const exited=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('SQL worker shutdown timed out: '+logs)),15000);child.once('exit',code=>{clearTimeout(timer);resolve(code);});});child.send('shutdown');assert.equal(await exited,0,logs);
     }finally{if(child.exitCode===null)child.kill();}
-  }finally{await worker?.close();redis.disconnect();assert.equal(config.namespace,'studio:mysql:'+db.sqlIdentity().fingerprint);await queue.obliterate({force:true});await jobs.sqlQueue('maintenance').obliterate({force:true});await jobs.closeSqlQueues();}
+  }finally{await worker?.close();redis.disconnect();assert.equal(config.namespace,'studio:mysql:'+db.sqlIdentity().fingerprint);await queue.obliterate({force:true});await jobs.sqlQueue('maintenance').obliterate({force:true});await jobs.sqlQueue('email').obliterate({force:true});await jobs.closeSqlQueues();}
 });

@@ -3,6 +3,7 @@ import type { SqlActor } from './http';
 import { conceptRange, CONCEPT_SETTINGS } from './catalog';
 import { paymentRequestsForOrder } from './payments';
 import { dayString, ensureRentalStock } from './rentalStore';
+import { enqueueOrderStateEmail } from './email';
 
 export const adminConcept = (by: SqlActor) => by.roles.some((role) => role === 0 || role === 1);
 export const ownerConcept = (order: any, by: SqlActor) => order.clientSqlId === by.sqlId;
@@ -425,7 +426,12 @@ export async function conceptOrderDto(unit: SqlUnit, order: any, by: SqlActor) {
     schedule: order.schedule,
     shotAt: order.shotAt,
     rescheduleCount: order.rescheduleCount,
-    paymentRequests: monetary ? order.paymentRequests : [],
+    paymentRequests: monetary
+      ? order.paymentRequests.map((payment: any) => ({
+          ...payment,
+          demoSimulation: payment.demoSimulation && (ownerConcept(order, by) || adminConcept(by)),
+        }))
+      : [],
     ...(monetary
       ? {
           payments: order.payments,
@@ -461,6 +467,15 @@ export async function conceptOrderDto(unit: SqlUnit, order: any, by: SqlActor) {
   return result;
 }
 export async function saveConceptOrder(unit: SqlUnit, order: any) {
+  const previous =
+    process.env.EMAIL_ENABLED === 'true'
+      ? await unit.one('SELECT status,start_at,end_at FROM concept_orders WHERE order_id=?', [
+          order._sqlId,
+        ])
+      : null;
+  const cancellationReason = order.events.find(
+    (event: any) => !event._sqlId && event.action === 'exception-cancel',
+  )?.message;
   await unit.update('orders', 'id', order._sqlId, {
     version: order.version,
     updated_at: new Date(),
@@ -530,6 +545,32 @@ export async function saveConceptOrder(unit: SqlUnit, order: any) {
       actor_id: event.actorSqlId || null,
       occurred_at: event.at || new Date(),
     });
+  if (previous) {
+    if (previous.status === 'awaiting_deposit' && order.status === 'confirmed')
+      await enqueueOrderStateEmail(unit, order._sqlId, 'schedule_confirmed');
+    if (['cancelled', 'expired'].includes(order.status) && previous.status !== order.status)
+      await enqueueOrderStateEmail(
+        unit,
+        order._sqlId,
+        'order_cancelled',
+        `${order.status}:${order.version}`,
+        cancellationReason ||
+          (order.status === 'expired'
+            ? 'Hết thời hạn đặt cọc; giữ chỗ đã được giải phóng.'
+            : 'Yêu cầu hủy đã được áp dụng.'),
+      );
+    else if (
+      +new Date(previous.start_at) !== +order.startAt ||
+      +new Date(previous.end_at) !== +order.endAt
+    )
+      await enqueueOrderStateEmail(
+        unit,
+        order._sqlId,
+        'order_changed',
+        `reschedule:${order.rescheduleCount}`,
+        'Lịch chụp mới đã có hiệu lực.',
+      );
+  }
 }
 export async function confirmConceptOrder(unit: SqlUnit, order: any) {
   if (order.scheduleSqlId || order.status !== 'awaiting_deposit') return;

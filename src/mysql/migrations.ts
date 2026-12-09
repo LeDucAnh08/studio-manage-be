@@ -74,7 +74,9 @@ export function migrationSource(
     | '005-class-crm-contracts.sql'
     | '006-class-feedback-token.sql'
     | '007-costume-compensation-price.sql'
-    | '008-class-deposit-package.sql',
+    | '008-class-deposit-package.sql'
+    | '004-service-email.sql'
+    | '005-order-state-email.sql',
 ) {
   const file = path.resolve(__dirname, '../../../docs/database/mysql', name);
   const text = fs.readFileSync(file, 'utf8');
@@ -87,6 +89,27 @@ export function migrationSource(
 }
 
 /** Explicit additive upgrade; each DDL statement is restartable after inspection. */
+export async function upgradeEmailSchema(unit: SqlUnit) {
+  for (const [name, key] of [
+    ['004-service-email.sql', 'codex:mysql:schema:004'],
+    ['005-order-state-email.sql', 'codex:mysql:schema:005'],
+  ] as const) {
+    const source = migrationSource(name);
+    const found = await unit.one('SELECT payload FROM seed_markers WHERE marker_key=?', [key]);
+    if (found) {
+      const saved = readJson<any>(found.payload, {});
+      if (saved.sha256 !== source.sha256) throw new Error('Email migration checksum differs');
+      if (saved.status === 'complete') continue;
+    }
+    // One atomic ALTER; safe to repeat if the process stopped before recording its receipt.
+    for (const statement of source.statements) await unit.connection.query(statement);
+    await unit.execute(
+      'INSERT INTO seed_markers(marker_key,payload,completed_at) VALUES (?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE payload=VALUES(payload),completed_at=VALUES(completed_at)',
+      [key, json({ sha256: source.sha256, status: 'complete' })],
+    );
+  }
+}
+
 export async function upgradeSaleSchema(unit: SqlUnit) {
   const source = migrationSource('003-sale-proposals.sql');
   const key = 'codex:mysql:schema:003';
@@ -108,8 +131,16 @@ export async function upgradeSaleSchema(unit: SqlUnit) {
 }
 export async function upgradePrintSchema(unit: SqlUnit) {
   const source = migrationSource('004-print-orders.sql');
-  const key = 'codex:mysql:schema:004';
-  const found = await unit.one('SELECT payload FROM seed_markers WHERE marker_key=?', [key]);
+  // Email already uses receipt 004 on the configured database. Keep that receipt
+  // and also recognize databases which applied the original print migration.
+  const key = 'codex:mysql:schema:004-print-orders';
+  let found = await unit.one('SELECT payload FROM seed_markers WHERE marker_key=?', [key]);
+  if (!found) {
+    const legacy = await unit.one('SELECT payload FROM seed_markers WHERE marker_key=?', [
+      'codex:mysql:schema:004',
+    ]);
+    if (legacy && readJson<any>(legacy.payload, {}).sha256 === source.sha256) found = legacy;
+  }
   if (found) {
     const saved = readJson<any>(found.payload, {});
     if (saved.sha256 !== source.sha256) throw new Error('Print migration checksum differs');
@@ -239,7 +270,7 @@ export async function applyFreshSchema(unit: SqlUnit) {
   if (
     Number(facts.tables) !== 57 ||
     Number(facts.foreign_keys) !== 103 ||
-    Number(facts.checks) !== 196 ||
+    Number(facts.checks) !== 197 ||
     Number(facts.generated_columns) !== 7
   )
     throw new Error('Unexpected schema facts after migration');
