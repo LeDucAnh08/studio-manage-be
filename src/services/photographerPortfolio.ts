@@ -77,17 +77,9 @@ export function validateProfileContent(body: any, concepts: string[], allowedIma
   });
   return data;
 }
-export function assertPublishable(content: any, activeConcepts: string[]) {
-  if (
-    !content.portraitUrl ||
-    !(content.bio || content.story)?.trim() ||
-    !activeConcepts.length ||
-    !content.portfolio.some((p: any) => p.permitted && activeConcepts.includes(String(p.concept)))
-  )
-    throw new WorkflowProblem(
-      400,
-      'Cần ảnh chân dung, giới thiệu, concept đang hoạt động được phân công và ít nhất một ảnh được phép công khai.',
-    );
+export function assertPublishable(content: any) {
+  if (!content.portraitUrl)
+    throw new WorkflowProblem(400, 'Vui lòng tải lên ảnh đại diện trước khi gửi duyệt.');
 }
 export const revisionFilter = (revision: number) =>
   revision === 0 ? { $or: [{ revision: 0 }, { revision: { $exists: false } }] } : { revision };
@@ -120,8 +112,7 @@ export async function publicPortfolio(photographer: string) {
   const concepts = await Concept.find({ _id: { $in: profile?.concepts || [] }, active: true })
     .select('_id name')
     .lean();
-  if (!profile || !user || !concepts.length)
-    throw new WorkflowProblem(404, 'Hồ sơ thợ chưa được công khai.');
+  if (!profile || !user) throw new WorkflowProblem(404, 'Hồ sơ thợ chưa được công khai.');
   const ids = new Set(concepts.map((c) => String(c._id)));
   const content = profileContent(profile);
   return {
@@ -160,11 +151,7 @@ export async function saveAdminPortfolio(body: any, session: ClientSession) {
     profileImages(input).map((url) => (localImages.has(url) ? url : conceptImageUrl(url))),
   );
   const content = validateProfileContent(input, concepts, allowed);
-  if (body.published === true)
-    assertPublishable(
-      content,
-      rows.filter((c) => c.active).map((c) => String(c._id)),
-    );
+  if (body.published === true) assertPublishable(content);
   const data = {
     ...content,
     concepts,

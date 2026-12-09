@@ -71,18 +71,19 @@ router.get(
         .filter((p) => p.permitted && allowed.has(String(p.concept)))
         .map((p) => p.url),
     ];
-    if (activeUser && profile?.published && allowed.size && publicImages.includes(url)) {
+    if (activeUser && profile?.published && publicImages.includes(url)) {
       res.sendFile(path.join(portfolioDirectory(), owner, file), (error) => {
         if (error && !res.headersSent) res.status(404).end();
       });
       return;
     }
-    // Draft media needs the owner's Bearer token; never expose drafts through static hosting.
+    // Draft media needs the owner's or admin's Bearer token; never expose drafts through static hosting.
     if (!req.headers.authorization) throw new WorkflowProblem(404, 'Không tìm thấy ảnh.');
     await protect(req, res, () => {
+      const isAdmin = req.user!.roles.some((role) => [0, 1].includes(role));
+      const isOwner = String(req.user!._id) === owner && req.user!.roles.includes(3);
       if (
-        String(req.user!._id) !== owner ||
-        !req.user!.roles.includes(3) ||
+        (!isAdmin && !isOwner) ||
         ![...profileImages(profile), ...profileImages(profile?.draft)].includes(url)
       ) {
         sendResponse(res, 404, false, 'Không tìm thấy ảnh.');
@@ -212,13 +213,7 @@ const save = handle(async (req, res) => {
     const content = validateProfileContent(input, (old?.concepts || []).map(String), images);
     const publish = req.path.endsWith('/publish');
     if (publish) {
-      const concepts = await Concept.find({ _id: { $in: old?.concepts || [] }, active: true })
-        .select('_id')
-        .lean();
-      assertPublishable(
-        content,
-        concepts.map((c) => String(c._id)),
-      );
+      assertPublishable(content);
     }
     const data = {
       draft: content,
@@ -251,6 +246,68 @@ const save = handle(async (req, res) => {
 });
 router.put('/me/portfolio', save);
 router.post('/me/portfolio/publish', save);
+router.get(
+  '/:id/concepts',
+  protect,
+  requireRole(0, 1),
+  handle(async (req, res) => {
+    const photographer = objectId(req.params.id);
+    if (!(await User.exists({ _id: photographer, roles: 3 })))
+      throw new WorkflowProblem(404, 'Không tìm thấy tài khoản thợ chụp ảnh.');
+    const [profile, allConcepts] = await Promise.all([
+      Profile.findOne({ photographer }).select('concepts').lean(),
+      Concept.find().sort({ active: -1, name: 1 }).select('_id name active').lean(),
+    ]);
+    const assignedSet = new Set((profile?.concepts || []).map(String));
+    const concepts = allConcepts.map((c) => ({
+      _id: String(c._id),
+      name: c.name,
+      active: !!c.active,
+    }));
+    sendResponse(res, 200, true, 'OK', {
+      photographer,
+      assignedConceptIds: concepts.filter((c) => assignedSet.has(c._id)).map((c) => c._id),
+      concepts,
+    });
+  }),
+);
+router.put(
+  '/:id/concepts',
+  protect,
+  requireRole(0, 1),
+  handle(async (req, res) => {
+    const photographer = objectId(req.params.id);
+    if (!(await User.exists({ _id: photographer, roles: 3 })))
+      throw new WorkflowProblem(404, 'Không tìm thấy tài khoản thợ chụp ảnh.');
+    const rawIds = req.body?.conceptIds;
+    if (!Array.isArray(rawIds) || rawIds.length > 100 || rawIds.some((v) => typeof v !== 'string'))
+      throw new WorkflowProblem(400, 'Danh sách concept phân công không hợp lệ.');
+    const uniqueIds = [...new Set<string>(rawIds.map(objectId))];
+    const matchedCount = await Concept.countDocuments({ _id: { $in: uniqueIds } });
+    if (matchedCount !== uniqueIds.length)
+      throw new WorkflowProblem(400, 'Có concept không tồn tại.');
+    await Profile.findOneAndUpdate(
+      { photographer },
+      { $set: { concepts: uniqueIds } },
+      { upsert: true, new: true },
+    );
+    const allConcepts = await Concept.find()
+      .sort({ active: -1, name: 1 })
+      .select('_id name active')
+      .lean();
+    const assignedSet = new Set(uniqueIds);
+    const concepts = allConcepts.map((c) => ({
+      _id: String(c._id),
+      name: c.name,
+      active: !!c.active,
+    }));
+    sendResponse(res, 200, true, 'Đã cập nhật phân công concept cho thợ.', {
+      photographer,
+      assignedConceptIds: concepts.filter((c) => assignedSet.has(c._id)).map((c) => c._id),
+      concepts,
+    });
+  }),
+);
 router.get(
   '/:id/portfolio',
   handle(async (req, res) => {

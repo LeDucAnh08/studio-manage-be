@@ -343,12 +343,17 @@ export function accountsRoutes() {
           "SELECT sc.user_id,COUNT(DISTINCT s.id) AS total,COUNT(DISTINCT CASE WHEN s.status<>'completed' AND s.shoot_date>=? THEN s.id END) AS upcoming,COUNT(DISTINCT CASE WHEN s.status='completed' THEN s.id END) AS completed FROM schedule_crew sc JOIN schedules s ON s.id=sc.schedule_id WHERE s.status<>'cancelled' GROUP BY sc.user_id",
           [day],
         );
+        const pendingReviews = await unit.rows<{ photographer_id: string }>(
+          "SELECT DISTINCT CAST(p.photographer_id AS CHAR) AS photographer_id FROM photographer_profiles p JOIN photographer_profile_contents c ON c.profile_id=p.id WHERE c.state='pending_review'",
+        );
+        const pendingSet = new Set(pendingReviews.map((row) => String(row.photographer_id)));
         const byId = new Map(stats.map((row) => [String(row.user_id), row]));
         return Promise.all(
           people.map(async (person) => {
             const value = byId.get(String(person.id));
             return {
               ...publicUser(await userDto(unit, person)),
+              portfolioPendingReview: pendingSet.has(String(person.id)),
               scheduleStats: {
                 total: Number(value?.total || 0),
                 upcoming: Number(value?.upcoming || 0),

@@ -188,7 +188,6 @@ export async function publicPortfolio(unit: SqlUnit, owner: string) {
   const concepts = (await assignedConcepts(unit, profile.id))
     .filter((value) => value.active)
     .map(({ sqlId: _id, ...value }) => value);
-  if (!concepts.length) throw new SqlProblem(404, 'Không tìm thấy hồ sơ.');
   return {
     ...contents.content,
     _id: await unit.external('users', profile.photographer_id, 'users'),
@@ -239,24 +238,9 @@ function validateContent(input: any, concepts: { _id: string }[], allowed: Set<s
   });
   return { content, images };
 }
-function publishable(
-  content: Record<string, any>,
-  images: any[],
-  concepts: { _id: string; active: boolean }[],
-) {
-  if (
-    !content.portraitUrl ||
-    !(content.bio || content.story)?.trim() ||
-    !images.some(
-      (image) =>
-        image.permitted &&
-        concepts.some((concept) => concept.active && concept._id === image.concept),
-    )
-  )
-    throw new SqlProblem(
-      400,
-      'Cần ảnh chân dung, giới thiệu, concept đang hoạt động được phân công và ít nhất một ảnh được phép công khai.',
-    );
+function publishable(content: Record<string, any>) {
+  if (!content.portraitUrl)
+    throw new SqlProblem(400, 'Vui lòng tải lên ảnh đại diện trước khi gửi duyệt.');
 }
 async function cleanupUploads(owner: string, urls: string[]) {
   // A failed response or uncertain COMMIT must never delete committed snapshot media.
@@ -457,7 +441,7 @@ export function portfolioRoutes() {
             allowed = await allReferencedMedia(unit, profile.id);
           created.forEach((url) => allowed.add(url));
           const data = validateContent(payload, concepts, allowed);
-          if (submit) publishable(data.content, data.images, concepts);
+          if (submit) publishable(data.content);
           const draft = await unit.one(
             "SELECT id,revision FROM photographer_profile_contents WHERE profile_id=? AND state='draft' FOR UPDATE",
             [profile.id],
@@ -523,6 +507,111 @@ export function portfolioRoutes() {
   upload.post('/submit', save(true));
   upload.post('/publish', save(true));
   router.use('/me/portfolio', upload);
+
+  const loadPhotographerConcepts = async (unit: SqlUnit, rawId: string) => {
+    const photographerSqlId = await unit.resolve('users', rawId, ['users']);
+    const person = await unit.one('SELECT id,role_id FROM users WHERE id=? AND role_id=3', [
+      photographerSqlId,
+    ]);
+    if (!person) throw new SqlProblem(404, 'Không tìm thấy tài khoản thợ chụp ảnh.');
+    const profile = await unit.one('SELECT id FROM photographer_profiles WHERE photographer_id=?', [
+      photographerSqlId,
+    ]);
+    const allConcepts = await unit.rows(
+      'SELECT id,name,active FROM concepts WHERE deleted_at IS NULL ORDER BY active DESC,name,id',
+    );
+    const assignedRows = profile
+      ? await unit.rows(
+          'SELECT pc.concept_id FROM photographer_concepts pc JOIN concepts c ON c.id=pc.concept_id WHERE pc.profile_id=? AND c.deleted_at IS NULL',
+          [profile.id],
+        )
+      : [];
+    const assignedSet = new Set(assignedRows.map((r) => String(r.concept_id)));
+    const concepts = await Promise.all(
+      allConcepts.map(async (row) => ({
+        _id: await unit.external('concepts', row.id, 'concepts'),
+        name: row.name,
+        active: !!row.active,
+        assigned: assignedSet.has(String(row.id)),
+      })),
+    );
+    return {
+      photographer: await unit.external('users', photographerSqlId, 'users'),
+      assignedConceptIds: concepts.filter((c) => c.assigned).map((c) => c._id),
+      concepts: concepts.map(({ assigned: _assigned, ...rest }) => rest),
+    };
+  };
+
+  router.get(
+    '/:id/concepts',
+    sqlProtect,
+    roles(0, 1),
+    handle(async (req, res) =>
+      sendResponse(
+        res,
+        200,
+        true,
+        'OK',
+        await readSql((unit) => loadPhotographerConcepts(unit, req.params.id)),
+      ),
+    ),
+  );
+
+  router.put(
+    '/:id/concepts',
+    sqlProtect,
+    roles(0, 1),
+    handle(async (req, res) => {
+      const rawIds = req.body?.conceptIds;
+      if (
+        !Array.isArray(rawIds) ||
+        rawIds.length > 100 ||
+        rawIds.some((v) => typeof v !== 'string')
+      )
+        throw new SqlProblem(400, 'Danh sách concept phân công không hợp lệ.');
+      const uniqueInputIds = [...new Set(rawIds.map((v) => v.trim()).filter(Boolean))];
+      const data = await transaction(async (unit) => {
+        await lockActor(unit, actor(req), [0, 1]);
+        const photographerSqlId = await unit.resolve('users', req.params.id, ['users']);
+        const person = await unit.one('SELECT id FROM users WHERE id=? AND role_id=3 FOR UPDATE', [
+          photographerSqlId,
+        ]);
+        if (!person) throw new SqlProblem(404, 'Không tìm thấy tài khoản thợ chụp ảnh.');
+        let profile = await unit.one(
+          'SELECT id FROM photographer_profiles WHERE photographer_id=? FOR UPDATE',
+          [photographerSqlId],
+        );
+        if (!profile) {
+          const newId = await unit.insert('photographer_profiles', {
+            photographer_id: photographerSqlId,
+            published: false,
+            created_at: new Date(),
+            updated_at: new Date(),
+          });
+          profile = { id: newId };
+        }
+        const resolvedConceptIds: string[] = [];
+        for (const extId of uniqueInputIds) {
+          const sqlConceptId = await unit.resolve('concepts', extId, ['concepts']);
+          const foundConcept = await unit.one(
+            'SELECT id FROM concepts WHERE id=? AND deleted_at IS NULL',
+            [sqlConceptId],
+          );
+          if (!foundConcept) throw new SqlProblem(400, 'Có concept không tồn tại hoặc đã bị xóa.');
+          resolvedConceptIds.push(String(sqlConceptId));
+        }
+        await unit.execute('DELETE FROM photographer_concepts WHERE profile_id=?', [profile.id]);
+        for (const conceptSqlId of [...new Set(resolvedConceptIds)]) {
+          await unit.execute(
+            'INSERT INTO photographer_concepts(profile_id,concept_id) VALUES (?,?)',
+            [profile.id, conceptSqlId],
+          );
+        }
+        return loadPhotographerConcepts(unit, req.params.id);
+      }, true);
+      sendResponse(res, 200, true, 'Đã cập nhật phân công concept cho thợ.', data);
+    }),
+  );
 
   router.get(
     '/portfolio-reviews',
@@ -632,8 +721,7 @@ export function portfolioRoutes() {
           )
             throw new SqlProblem(409, 'Bản gửi đã được xử lý hoặc thay đổi.');
           if (decision === 'approve') {
-            const concepts = await assignedConcepts(unit, profile.id);
-            publishable(content.content, content.content.portfolio, concepts);
+            publishable(content.content);
           }
           await unit.update('photographer_profile_contents', 'id', id, {
             state: decision === 'approve' ? 'approved' : 'rejected',

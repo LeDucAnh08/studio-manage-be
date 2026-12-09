@@ -202,10 +202,9 @@ test('personal portfolio drafts, public snapshots, uploads, ownership and versio
       assert.equal(rows.find((r) => r._id === a.id).title, state.content.title);
       const failed = await write(
         state,
-        { ...state.content, bio: '', story: '', portraitUrl: 'upload:0' },
+        { ...state.content, bio: '', story: '', portraitUrl: '' },
         true,
         a,
-        [image],
       );
       assert.equal(failed.status, 400);
       assert.equal(
@@ -277,6 +276,15 @@ test('personal portfolio drafts, public snapshots, uploads, ownership and versio
       const blank = (await get('/api/photographers/me/portfolio', b)).body.data;
       assert.equal((await write(blank, blank.content, true, b)).status, 400);
       assert.equal((await write(blank, blank.content, false, b)).status, 200);
+      const avatarOnly = await write(
+        (await get('/api/photographers/me/portfolio', b)).body.data,
+        { ...blank.content, portraitUrl: 'upload:0' },
+        true,
+        b,
+        [image],
+      );
+      assert.equal(avatarOnly.status, 200);
+      assert.equal((await get(`/api/photographers/${b.id}/portfolio`)).status, 200);
     },
   );
 });

@@ -81,6 +81,7 @@ export const getPhotographersManage = async (_req: Request, res: Response): Prom
     'OK',
     users.map((u) => ({
       ...u,
+      portfolioPendingReview: false,
       scheduleStats: statsMap.get(String(u._id)) ?? { total: 0, upcoming: 0, completed: 0 },
     })),
   );
