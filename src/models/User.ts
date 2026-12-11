@@ -1,17 +1,13 @@
-import mongoose, { Document, Schema } from 'mongoose';
+import mongoose, { Document, Schema, Types } from 'mongoose';
 import bcrypt from 'bcryptjs';
+import { ACTIVE_ROLES, type UserRole } from './Role';
 
-// 0: Superadmin | 1: Admin | 2: Sale | 3: Thợ chụp ảnh | 4: Cộng tác viên sale | 5: Kế toán
-export type UserRole = 0 | 1 | 2 | 3 | 4 | 5;
+// Preserve existing imports and the numeric roles API while referencing Role documents.
+export { ACTIVE_ROLES, ROLE_LABELS, type UserRole } from './Role';
 
-export const ROLE_LABELS: Record<UserRole, string> = {
-  0: 'Superadmin',
-  1: 'Admin',
-  2: 'Sale',
-  3: 'Thợ chụp ảnh',
-  4: 'Cộng tác viên sale',
-  5: 'Kế toán',
-};
+// Explicitly exclude legacy or internal fields even before a database cleanup runs.
+export const USER_PUBLIC_FIELDS =
+  '_id username name roles isActive email emailVerifiedAt notificationReadAt sourceAccountRequest createdAt updatedAt __v';
 
 export interface IUser extends Document {
   username: string;
@@ -19,6 +15,17 @@ export interface IUser extends Document {
   password: string;
   roles: UserRole[];
   isActive: boolean;
+  email?: string;
+  emailVerifiedAt?: Date;
+  emailVerification?: {
+    tokenHash: string;
+    expiresAt: Date;
+    requestedAt: Date;
+    windowAt: Date;
+    count: number;
+  };
+  notificationReadAt?: Date;
+  sourceAccountRequest?: Types.ObjectId;
   comparePassword(plain: string): Promise<boolean>;
 }
 
@@ -26,8 +33,24 @@ const userSchema = new Schema<IUser>(
   {
     username: { type: String, required: true, unique: true, trim: true },
     name: { type: String, trim: true },
+    email: { type: String, trim: true, lowercase: true, maxlength: 254 },
+    emailVerifiedAt: Date,
+    emailVerification: {
+      type: new Schema(
+        { tokenHash: String, expiresAt: Date, requestedAt: Date, windowAt: Date, count: Number },
+        { _id: false },
+      ),
+      select: false,
+    },
     password: { type: String, required: true, select: false },
-    roles: { type: [{ type: Number, enum: [0, 1, 2, 3, 4, 5] }], default: [2] },
+    roles: { type: [{ type: Number, ref: 'Role', enum: ACTIVE_ROLES }], default: [6] },
+    notificationReadAt: { type: Date },
+    sourceAccountRequest: {
+      type: Schema.Types.ObjectId,
+      ref: 'AccountRequest',
+      unique: true,
+      sparse: true,
+    },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true },

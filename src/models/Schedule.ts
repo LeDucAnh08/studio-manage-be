@@ -13,11 +13,32 @@ export interface ISchedule extends Document {
   bookedBy?: Types.ObjectId;
   status: 'pending' | 'confirmed' | 'completed' | 'cancelled';
   notes?: string;
+  contractUrl?: string;
+  driveFolderUrl?: string;
+  driveFolderId?: string;
+  workflowBooking?: Types.ObjectId;
+  conceptOrder?: Types.ObjectId;
+  conceptTitle?: string;
+  costumeReservations?: Array<{
+    costume: Types.ObjectId;
+    size: string;
+    quantity: number;
+    receiveDate: Date;
+    returnDate: Date;
+  }>;
 }
 
 const scheduleSchema = new Schema<ISchedule>(
   {
-    customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
+    customer: {
+      type: Schema.Types.ObjectId,
+      ref: 'Class',
+      required: function () {
+        return !(this as any).conceptOrder;
+      },
+    },
+    conceptOrder: { type: Schema.Types.ObjectId, ref: 'ConceptOrder' },
+    conceptTitle: String,
     package: { type: Schema.Types.ObjectId, ref: 'Package', default: null },
     costumes: [{ type: Schema.Types.ObjectId, ref: 'Costume', default: [] }],
     shootDate: { type: Date, required: true },
@@ -33,12 +54,34 @@ const scheduleSchema = new Schema<ISchedule>(
       default: 'pending',
     },
     notes: { type: String },
+    contractUrl: { type: String },
+    driveFolderUrl: { type: String },
+    driveFolderId: { type: String },
+    workflowBooking: { type: Schema.Types.ObjectId, ref: 'Booking' },
+    costumeReservations: [
+      {
+        _id: false,
+        costume: { type: Schema.Types.ObjectId, ref: 'Costume', required: true },
+        size: { type: String, required: true },
+        quantity: { type: Number, required: true, min: 1 },
+        receiveDate: { type: Date, required: true },
+        returnDate: { type: Date, required: true },
+      },
+    ],
   },
   { timestamps: true },
 );
 
+scheduleSchema.index(
+  { conceptOrder: 1 },
+  { unique: true, partialFilterExpression: { conceptOrder: { $type: 'objectId' } } },
+);
 scheduleSchema.index({ shootDate: 1 });
 scheduleSchema.index({ customer: 1 });
 scheduleSchema.index({ status: 1 });
+scheduleSchema.index({ leadPhotographer: 1, shootDate: 1 });
+scheduleSchema.index({ supportPhotographers: 1, shootDate: 1 });
+scheduleSchema.index({ workflowBooking: 1 }, { unique: true, sparse: true });
+scheduleSchema.index({ costumes: 1, shootDate: 1, status: 1 });
 
 export default mongoose.model<ISchedule>('Schedule', scheduleSchema);
