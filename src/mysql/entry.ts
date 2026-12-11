@@ -52,10 +52,13 @@ async function start() {
   }
   const port = Number(process.env.PORT) || 5000,
     host =
-      process.env.SEPAY_ENABLED === 'true' && process.env.SEPAY_MODE === 'sandbox'
-        ? '127.0.0.1'
-        : '0.0.0.0';
-  app.listen(port, host, () => console.log(`MySQL API running on port ${port}`));
+      process.env.HOST?.trim() ||
+      (process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PUBLIC_DOMAIN
+        ? '0.0.0.0'
+        : process.env.SEPAY_ENABLED === 'true' && process.env.SEPAY_MODE === 'sandbox'
+          ? '127.0.0.1'
+          : '0.0.0.0');
+  app.listen(port, host, () => console.log(`MySQL API running on ${host}:${port}`));
 }
 void start().catch(async () => {
   console.error('[MySQL startup] Check schema, target fingerprint and runtime configuration');
